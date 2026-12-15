@@ -16,6 +16,7 @@ ISSUER = settings.CLERK_ISSUER
 AZP = settings.CLERK_AUTHORIZED_PARTIES.split(",")[0].strip()
 CLERK_SUB = "user_2abcTEST"
 PROFILE_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+NEW_PROFILE_ID = "11111111-2222-3333-4444-555555555555"
 _MISSING = object()
 
 
@@ -24,17 +25,24 @@ def private_key():
     return rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
-@pytest.fixture
-def patch_jwks(monkeypatch, private_key):
-    class FakeSigningKey:
-        key = private_key.public_key()
-
+def _patch_jwks(monkeypatch, private_key):
+    signing_key = SimpleNamespace(key=private_key.public_key())
     monkeypatch.setattr(
         auth_mod._jwks_client,
         "get_signing_key_from_jwt",
-        lambda _token: FakeSigningKey(),
+        lambda _token: signing_key,
     )
     return private_key
+
+
+@pytest.fixture
+def rsa_signing_key(monkeypatch, private_key):
+    return _patch_jwks(monkeypatch, private_key)
+
+
+@pytest.fixture
+def ec_signing_key(monkeypatch):
+    return _patch_jwks(monkeypatch, ec.generate_private_key(ec.SECP256R1()))
 
 
 def make_token(private_key, algorithm="RS256", **overrides):
@@ -64,116 +72,149 @@ def _call(token: str):
     return get_current_user(credentials=_credentials(token))
 
 
+class FakeClient:
+    def __init__(self):
+        self.profiles = []
+        self.new_user_id = NEW_PROFILE_ID
+        self.concurrent_insert = None
+
+    def table(self, name):
+        return FakeQuery(self, name)
+
+
 class FakeQuery:
-    def __init__(self, owner):
-        self._owner = owner
-        self._op = None
+    def __init__(self, client, name):
+        self.client = client
+        self.name = name
+        self.filters = {}
+        self.pending_upsert = None
 
-    def table(self, _name):
+    def select(self, cols):
+        self.columns = [col.strip() for col in cols.split(",")]
         return self
 
-    def select(self, *_args, **_kwargs):
-        self._op = "select"
+    def eq(self, col, value):
+        self.filters[col] = value
         return self
 
-    def eq(self, *_args, **_kwargs):
-        return self
-
-    def upsert(self, json, **kwargs):
-        self._op = "upsert"
-        self._owner.upsert_calls.append((json, kwargs))
+    def upsert(self, json, *, on_conflict=None, ignore_duplicates=False):
+        self.pending_upsert = (json, on_conflict, ignore_duplicates)
         return self
 
     def execute(self):
-        if self._op == "select":
-            self._owner.select_count += 1
-            data = (
-                self._owner.first_select
-                if self._owner.select_count == 1
-                else self._owner.later_select
-            )
-            return SimpleNamespace(data=data)
-        if self._op == "upsert":
-            return SimpleNamespace(data=self._owner.upsert_result)
-        return SimpleNamespace(data=None)
+        if self.name != "profiles":
+            return SimpleNamespace(data=[])
+        if self.pending_upsert is not None:
+            return SimpleNamespace(data=self._upsert(*self.pending_upsert))
+        data = [
+            {col: row[col] for col in self.columns if col in row}
+            for row in self.client.profiles
+            if all(row.get(col) == value for col, value in self.filters.items())
+        ]
+        return SimpleNamespace(data=data)
+
+    def _upsert(self, values, on_conflict, ignore_duplicates):
+        if self.client.concurrent_insert is not None:
+            self.client.profiles.append(self.client.concurrent_insert.copy())
+            self.client.concurrent_insert = None
+
+        new_row = {"user_id": self.client.new_user_id, **values}
+        for row in self.client.profiles:
+            if on_conflict in new_row and row.get(on_conflict) == new_row[on_conflict]:
+                if ignore_duplicates:
+                    return []
+                row.update(new_row)
+                return [row.copy()]
+        self.client.profiles.append(new_row)
+        return [new_row.copy()]
 
 
-class FakeClient:
-    def __init__(self, first_select, later_select=None, upsert_result=None):
-        self.first_select = first_select
-        self.later_select = later_select if later_select is not None else first_select
-        self.upsert_result = upsert_result
-        self.select_count = 0
-        self.upsert_calls = []
-
-    def table(self, name):
-        return FakeQuery(self).table(name)
-
-
-def _patch_profile(monkeypatch, client: FakeClient):
+@pytest.fixture
+def profile_db(monkeypatch):
+    client = FakeClient()
     monkeypatch.setattr(auth_mod, "get_service_client", lambda: client)
+    return client
 
 
-def test_valid_token_returns_internal_uuid(monkeypatch, patch_jwks, private_key):
-    _patch_profile(
-        monkeypatch,
-        FakeClient(first_select=[{"user_id": PROFILE_ID}]),
-    )
-    user = _call(make_token(private_key))
+def test_valid_token_returns_existing_profile_unchanged(profile_db, rsa_signing_key):
+    existing = {"clerk_user_id": CLERK_SUB, "user_id": PROFILE_ID}
+    profile_db.profiles.append(existing.copy())
+
+    user = _call(make_token(rsa_signing_key))
+
     assert user.id == PROFILE_ID
     assert user.email == "user@example.com"
-    assert not hasattr(user, "access_token") or "access_token" not in user.model_dump()
+    assert "access_token" not in user.model_dump()
+    assert profile_db.profiles == [existing]
 
 
-def test_missing_email_returns_401(patch_jwks, private_key):
+def test_missing_profile_is_created(profile_db, rsa_signing_key):
+    user = _call(make_token(rsa_signing_key))
+
+    assert user.id == NEW_PROFILE_ID
+    assert profile_db.profiles == [{"clerk_user_id": CLERK_SUB, "user_id": user.id}]
+
+
+def test_concurrent_profile_creation_preserves_winner(profile_db, rsa_signing_key):
+    winner = {"clerk_user_id": CLERK_SUB, "user_id": PROFILE_ID}
+    profile_db.concurrent_insert = winner
+
+    user = _call(make_token(rsa_signing_key))
+
+    assert user.id == PROFILE_ID
+    assert profile_db.profiles == [winner]
+
+
+def test_profile_lookup_skips_other_users(profile_db, rsa_signing_key):
+    other = {"clerk_user_id": "user_other", "user_id": PROFILE_ID}
+    profile_db.profiles.append(other.copy())
+
+    user = _call(make_token(rsa_signing_key))
+
+    assert user.id == NEW_PROFILE_ID
+    assert len(profile_db.profiles) == 2
+    assert other in profile_db.profiles
+    assert {"clerk_user_id": CLERK_SUB, "user_id": user.id} in profile_db.profiles
+
+
+def test_unresolved_profile_returns_internal_error(profile_db, rsa_signing_key):
+    profile_db.new_user_id = None
+
     with pytest.raises(HTTPException) as exc:
-        _call(make_token(private_key, email=_MISSING))
+        _call(make_token(rsa_signing_key))
+
+    assert exc.value.status_code == 500
+    assert exc.value.detail["error"]["code"] == "INTERNAL_ERROR"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"email": _MISSING}, id="missing-email"),
+        pytest.param({"iss": "https://other-issuer.example.com"}, id="wrong-issuer"),
+        pytest.param({"iat": 1, "nbf": 1, "exp": 61}, id="expired"),
+        pytest.param({"azp": _MISSING}, id="missing-azp"),
+        pytest.param({"azp": "https://evil.example"}, id="unauthorized-azp"),
+    ],
+)
+def test_invalid_token_claims_return_401(rsa_signing_key, overrides):
+    with pytest.raises(HTTPException) as exc:
+        _call(make_token(rsa_signing_key, **overrides))
     assert exc.value.status_code == 401
     assert exc.value.detail["error"]["code"] == "INVALID_TOKEN"
 
 
-def test_wrong_issuer_returns_401(patch_jwks, private_key):
+def test_es256_with_valid_clerk_claims_returns_401(ec_signing_key):
+    token = make_token(ec_signing_key, algorithm="ES256")
     with pytest.raises(HTTPException) as exc:
-        _call(make_token(private_key, iss="https://other-issuer.example.com"))
+        _call(token)
     assert exc.value.status_code == 401
     assert exc.value.detail["error"]["code"] == "INVALID_TOKEN"
 
 
-def test_expired_token_returns_401(patch_jwks, private_key):
-    now = int(time.time())
-    with pytest.raises(HTTPException) as exc:
-        _call(make_token(private_key, iat=now - 120, nbf=now - 120, exp=now - 60))
-    assert exc.value.status_code == 401
-    assert exc.value.detail["error"]["code"] == "INVALID_TOKEN"
-
-
-def test_azp_missing_returns_401(patch_jwks, private_key):
-    with pytest.raises(HTTPException) as exc:
-        _call(make_token(private_key, azp=_MISSING))
-    assert exc.value.status_code == 401
-    assert exc.value.detail["error"]["code"] == "INVALID_TOKEN"
-
-
-def test_azp_not_allowed_returns_401(patch_jwks, private_key):
-    with pytest.raises(HTTPException) as exc:
-        _call(make_token(private_key, azp="https://evil.example"))
-    assert exc.value.status_code == 401
-    assert exc.value.detail["error"]["code"] == "INVALID_TOKEN"
-
-
-def test_supabase_shaped_es256_token_returns_401(monkeypatch):
-    es_key = ec.generate_private_key(ec.SECP256R1())
-
-    class FakeSigningKey:
-        key = es_key.public_key()
-
-    monkeypatch.setattr(
-        auth_mod._jwks_client,
-        "get_signing_key_from_jwt",
-        lambda _token: FakeSigningKey(),
-    )
+def test_supabase_shaped_es256_token_returns_401(ec_signing_key):
     token = make_token(
-        es_key,
+        ec_signing_key,
         algorithm="ES256",
         aud="authenticated",
         iss="https://example.supabase.co/auth/v1",
@@ -200,49 +241,6 @@ def test_jwks_unreachable_returns_5xx_not_401(monkeypatch, private_key):
     assert exc.value.status_code >= 500
     assert exc.value.status_code != 401
     assert exc.value.detail["error"]["code"] != "INVALID_TOKEN"
-
-
-def test_profile_hit_returns_uuid(monkeypatch, patch_jwks, private_key):
-    client = FakeClient(first_select=[{"user_id": PROFILE_ID}])
-    _patch_profile(monkeypatch, client)
-    user = _call(make_token(private_key))
-    assert user.id == PROFILE_ID
-    assert client.select_count == 1
-    assert client.upsert_calls == []
-
-
-def test_profile_miss_upserts_then_selects(monkeypatch, patch_jwks, private_key):
-    client = FakeClient(
-        first_select=[],
-        later_select=[{"user_id": PROFILE_ID}],
-        upsert_result=[{"user_id": PROFILE_ID, "clerk_user_id": CLERK_SUB}],
-    )
-    _patch_profile(monkeypatch, client)
-    user = _call(make_token(private_key))
-    assert user.id == PROFILE_ID
-    assert client.select_count == 2
-    assert len(client.upsert_calls) == 1
-    payload, kwargs = client.upsert_calls[0]
-    assert payload == {"clerk_user_id": CLERK_SUB}
-    assert kwargs["on_conflict"] == "clerk_user_id"
-    assert kwargs["ignore_duplicates"] is True
-
-
-def test_profile_duplicate_winner_reselects_existing_row(
-    monkeypatch, patch_jwks, private_key
-):
-    client = FakeClient(
-        first_select=[],
-        later_select=[{"user_id": PROFILE_ID}],
-        upsert_result=[],
-    )
-    _patch_profile(monkeypatch, client)
-    user = _call(make_token(private_key))
-    assert user.id == PROFILE_ID
-    assert client.select_count == 2
-    assert len(client.upsert_calls) == 1
-    _, kwargs = client.upsert_calls[0]
-    assert kwargs["ignore_duplicates"] is True
 
 
 def test_malformed_token_returns_401_not_500():
