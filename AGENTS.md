@@ -1,7 +1,5 @@
 # basarai Development Guidelines
 
-Auto-generated from all feature plans. Last updated: 2026-02-08
-
 ## Active Technologies
 - Dockerfile, Bash (entrypoint); modifies Python 3.13 backend + TypeScript/Next.js 14 frontend configs + Docker (multi-stage build), tini (PID 1 init), Node.js 20, Python 3.13, uvicorn (002-dockerization)
 - N/A (no database changes) (002-dockerization)
@@ -40,21 +38,10 @@ cd frontend && npm run dev
 
 Python 3.13 (backend), TypeScript 5.x (frontend): Follow standard conventions
 
-## Recent Changes
-- 009-admin-dashboard: Added Python 3.13 (backend), TypeScript 5.x / Next.js 14 App Router (frontend) + FastAPI 0.109+, Pydantic 2.x, `supabase-py` (service client over PostgREST, incl. views); Next.js 14, `@supabase/ssr`, shadcn/ui conventions, Tailwind CSS, lucide-react
-- 006-generation: Added Python 3.13 (backend), TypeScript 5.x / Next.js 14 App Router (frontend) + FastAPI 0.109+, Pydantic 2.x, httpx (async HTTP), Pillow 10+ (post-process + watermark), **`google-genai` (NEW — official Google Gen AI SDK for Gemini image calls)**, `supabase-py` (Storage + DB + Vault RPC); shadcn/ui, Tailwind, react-hook-form, zod, lucide-react (frontend)
-- 005-brand-kit: Added Python 3.13 (backend), TypeScript 5.x / Next.js 14 (frontend) + FastAPI + Pydantic 2.x (backend); shadcn/ui, Tailwind CSS, react-hook-form (not used for wizard), Lucide React, zod (frontend)
-- 004-provider-keys: Added Python 3.13 (backend), TypeScript 5.x (frontend) + FastAPI 0.109+, Pydantic 2.x, supabase-py 2.3+, httpx (async HTTP for provider validation), Next.js 14 (App Router), @supabase/ssr, shadcn/ui, Tailwind CSS, zod, react-hook-form
-
-
-<!-- MANUAL ADDITIONS START -->
-
 ## Workflow
 
-- Feature specs live in `specs/<feature-id>/` (e.g., `specs/001-foundation/spec.md`)
-- Use speckit slash commands (`/speckit.specify`, `/speckit.plan`, `/speckit.tasks`, `/speckit.implement`) for the full feature lifecycle
+- `specs/<feature-id>/` holds the specs and plans of features 001–009 as historical record; they are not kept up to date
 - Feature branches follow `NNN-feature-name` convention (e.g., `002-dockerization`)
-- Always run `/speckit.analyze` after generating tasks to check cross-artifact consistency
 
 ## Supabase
 
@@ -99,4 +86,3 @@ Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `
 
 Single-context: root `GLOSSARY.md` + `docs/adr/`, created lazily. See `docs/agents/domain.md`.
 
-<!-- MANUAL ADDITIONS END -->
