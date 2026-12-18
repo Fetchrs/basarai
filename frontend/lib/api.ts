@@ -9,12 +9,14 @@ declare global {
 }
 
 // ClerkProvider can render children before ClerkJS finishes initializing
-// window.Clerk. Wait for it (bounded) so cold-load requests from effects
-// don't go out unauthenticated and 401.
+// window.Clerk, and Clerk.setActive leaves session undefined while it
+// navigates (null is the signed-out value). Wait (bounded) for a settled
+// session so requests from effects don't go out unauthenticated and 401.
 async function waitForClerk(timeoutMs = 5000): Promise<void> {
   if (typeof window === 'undefined') return
   const start = Date.now()
-  while (!window.Clerk?.loaded && Date.now() - start < timeoutMs) {
+  const settled = () => window.Clerk?.loaded && window.Clerk.session !== undefined
+  while (!settled() && Date.now() - start < timeoutMs) {
     await new Promise((resolve) => setTimeout(resolve, 50))
   }
 }
