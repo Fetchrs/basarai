@@ -74,4 +74,31 @@ describe('waitForGeneration', () => {
 
     await expect(waitForGeneration(read, { sleep: noWait })).rejects.toThrow('three')
   })
+
+  it('reports every read, so a caller can show the Generation while it runs', async () => {
+    const onRead = vi.fn()
+    const read = reads(
+      { id: 'g1', status: 'pending' },
+      { id: 'g1', status: 'processing' },
+      { id: 'g1', status: 'succeeded' },
+    )
+
+    await waitForGeneration(read, { sleep: noWait, onRead })
+
+    expect(onRead.mock.calls.map(([row]) => row.status)).toEqual([
+      'pending',
+      'processing',
+      'succeeded',
+    ])
+  })
+
+  it('stops at once on an error not worth retrying, such as a deleted Generation', async () => {
+    const gone = new Error('Generation not found')
+    const read = reads(gone)
+
+    await expect(
+      waitForGeneration(read, { sleep: noWait, isPermanent: (err) => err === gone }),
+    ).rejects.toBe(gone)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
 })
