@@ -34,6 +34,10 @@ if [ -n "$MISSING_VARS" ]; then
     exit 1
 fi
 
+if [ -z "$MCP_RESOURCE_URL" ]; then
+    echo "WARNING: MCP_RESOURCE_URL is not set; Agents cannot connect over /mcp until it is https://<your-domain>/mcp"
+fi
+
 BACKEND_HOST="${BACKEND_HOST:-0.0.0.0}"
 BACKEND_PORT="${BACKEND_PORT:-8000}"
 FRONTEND_PORT="${FRONTEND_PORT:-3000}"

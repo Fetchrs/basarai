@@ -8,6 +8,8 @@ class Settings(BaseSettings):
     CLERK_AUTHORIZED_PARTIES: str
     STORAGE_BUCKET: str = "brand-assets"
     ADMIN_EMAILS: str = ""
+    # Public URL of the MCP endpoint. Agents' OAuth tokens must name it as their audience.
+    MCP_RESOURCE_URL: str = "http://localhost:3001/mcp"
     HOST: str = "127.0.0.1"
     PORT: int = 8000
     CORS_ORIGINS: str = "http://localhost:3001,http://127.0.0.1:3001,http://localhost,http://localhost:3000"
