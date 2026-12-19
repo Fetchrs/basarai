@@ -27,15 +27,13 @@ MISSING_VARS=""
 [ -z "$CLERK_SECRET_KEY" ] && MISSING_VARS="$MISSING_VARS CLERK_SECRET_KEY"
 [ -z "$CLERK_ISSUER" ] && MISSING_VARS="$MISSING_VARS CLERK_ISSUER"
 [ -z "$CLERK_AUTHORIZED_PARTIES" ] && MISSING_VARS="$MISSING_VARS CLERK_AUTHORIZED_PARTIES"
+# The backend's localhost default would advertise the wrong /mcp URL and refuse every Agent token.
+[ -z "$MCP_RESOURCE_URL" ] && MISSING_VARS="$MISSING_VARS MCP_RESOURCE_URL"
 
 if [ -n "$MISSING_VARS" ]; then
     echo "ERROR: Missing required environment variables:$MISSING_VARS"
-    echo "Please set all required variables: SUPABASE_URL, SUPABASE_SECRET_KEY, CLERK_SECRET_KEY, CLERK_ISSUER, CLERK_AUTHORIZED_PARTIES"
+    echo "Please set all required variables: SUPABASE_URL, SUPABASE_SECRET_KEY, CLERK_SECRET_KEY, CLERK_ISSUER, CLERK_AUTHORIZED_PARTIES, MCP_RESOURCE_URL (https://<your-domain>/mcp)"
     exit 1
-fi
-
-if [ -z "$MCP_RESOURCE_URL" ]; then
-    echo "WARNING: MCP_RESOURCE_URL is not set; Agents cannot connect over /mcp until it is https://<your-domain>/mcp"
 fi
 
 BACKEND_HOST="${BACKEND_HOST:-0.0.0.0}"

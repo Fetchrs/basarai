@@ -46,6 +46,7 @@ docker run -d \
   -e CLERK_SECRET_KEY=sk_test_... \
   -e CLERK_ISSUER=https://<frontend-api-host> \
   -e CLERK_AUTHORIZED_PARTIES=http://localhost:3001,http://localhost:3000 \
+  -e MCP_RESOURCE_URL=http://localhost:3001/mcp \
   basarai:latest
 ```
 
@@ -57,9 +58,10 @@ The application is available at `http://localhost:3001`.
 |----------|----------|---------|-------------|
 | `SUPABASE_URL` | Yes | — | Supabase project URL (DB, storage, vault) |
 | `SUPABASE_SECRET_KEY` | Yes | — | Server-side Supabase key (bypasses RLS) |
-| `CLERK_SECRET_KEY` | Yes | — | Clerk secret key (Next.js server) |
+| `CLERK_SECRET_KEY` | Yes | — | Clerk secret key (Next.js server; the backend uses it to verify opaque Agent tokens) |
 | `CLERK_ISSUER` | Yes | — | Clerk Frontend API host as `https://…` (JWKS is `{CLERK_ISSUER}/.well-known/jwks.json`) |
 | `CLERK_AUTHORIZED_PARTIES` | Yes | — | Comma-separated browser origins allowed as JWT `azp` |
+| `MCP_RESOURCE_URL` | Yes | — | Public URL of the MCP endpoint, `https://<your-domain>/mcp`; Agents' OAuth tokens must name it as their audience |
 | `STORAGE_BUCKET` | No | `brand-assets` | Storage bucket name |
 | `ADMIN_EMAILS` | No | (empty) | Comma-separated operator emails |
 | `CORS_ORIGINS` | No | `http://localhost:3001,...` | Comma-separated allowed origins (must match the host port you expose) |
@@ -135,6 +137,7 @@ docker push your-registry.com/basarai:latest
    - `CLERK_SECRET_KEY`
    - `CLERK_ISSUER`
    - `CLERK_AUTHORIZED_PARTIES` (include the HTTPS origin the browser uses)
+   - `MCP_RESOURCE_URL` (`https://<your-domain>/mcp`)
    - `STORAGE_BUCKET` (optional)
    - `ADMIN_EMAILS` (optional)
 5. Configure health check:
@@ -160,6 +163,7 @@ Bunny Magic handles HTTPS termination. The container serves HTTP only.
 - `CLERK_SECRET_KEY`
 - `CLERK_ISSUER`
 - `CLERK_AUTHORIZED_PARTIES`
+- `MCP_RESOURCE_URL`
 
 ### Backend Fails to Start
 
