@@ -1,6 +1,4 @@
-from uuid import uuid4
-
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 
 from app.core.auth import get_current_admin_user
 from app.core.supabase import get_service_client
@@ -11,6 +9,7 @@ from app.models.admin import (
     GenerationProviderBreakdown,
     GenerationStatusBreakdown,
 )
+from app.routers.service_adapter import error_response
 
 router = APIRouter(
     prefix="/admin",
@@ -19,22 +18,16 @@ router = APIRouter(
 )
 
 
-def _error_response(status_code: int, code: str, message: str) -> HTTPException:
-    return HTTPException(
-        status_code=status_code,
-        detail={"error": {"code": code, "message": message, "request_id": str(uuid4())}},
-    )
-
 
 def _brands_range(page: int, per_page: int) -> tuple[int, int]:
     if page < 1:
-        raise _error_response(
+        raise error_response(
             400,
             "VALIDATION_ERROR",
             "page must be greater than or equal to 1",
         )
     if per_page < 1 or per_page > 100:
-        raise _error_response(
+        raise error_response(
             400,
             "VALIDATION_ERROR",
             "per_page must be between 1 and 100",

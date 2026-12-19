@@ -2,7 +2,7 @@ import logging
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 
 from app.core.auth import User, get_current_user
 from app.core.supabase import get_service_client
@@ -13,17 +13,12 @@ from app.models.provider_key import (
     ValidateKeyResponse,
 )
 from app.services.provider_validation import validate_provider_key
+from app.routers.service_adapter import error_response
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/brands/{brand_id}/keys", tags=["provider-keys"])
 
-
-def _error_response(status_code: int, code: str, message: str) -> HTTPException:
-    return HTTPException(
-        status_code=status_code,
-        detail={"error": {"code": code, "message": message, "request_id": str(uuid4())}},
-    )
 
 
 def _get_brand_or_404(brand_id: UUID, user_id: str) -> dict:
@@ -37,7 +32,7 @@ def _get_brand_or_404(brand_id: UUID, user_id: str) -> dict:
         .execute()
     )
     if result is None or result.data is None:
-        raise _error_response(404, "BRAND_NOT_FOUND", "Brand not found")
+        raise error_response(404, "BRAND_NOT_FOUND", "Brand not found")
     return result.data
 
 
@@ -52,7 +47,7 @@ def _get_key_or_404(brand_id: UUID, key_id: UUID) -> dict:
         .execute()
     )
     if result is None or result.data is None:
-        raise _error_response(404, "KEY_NOT_FOUND", "Key not found")
+        raise error_response(404, "KEY_NOT_FOUND", "Key not found")
     return result.data
 
 
@@ -106,7 +101,7 @@ async def add_key(
         )
     except Exception as e:
         logger.error("Vault store failed: %s", e)
-        raise _error_response(502, "VAULT_ERROR", "Failed to store key securely") from e
+        raise error_response(502, "VAULT_ERROR", "Failed to store key securely") from e
 
     # Validate BEFORE touching active status so failures don't orphan the old key
     is_valid, validation_error = await validate_provider_key(body.provider, body.key)
@@ -156,7 +151,7 @@ async def add_key(
         except Exception:
             logger.warning("Failed to clean up vault secret %s after add_key failure", vault_secret_id)
         if "uq_provider_keys_one_active" in str(e):
-            raise _error_response(409, "ACTIVE_KEY_CONFLICT", "Another key is already active for this provider") from e
+            raise error_response(409, "ACTIVE_KEY_CONFLICT", "Another key is already active for this provider") from e
         raise
     return _key_response(result.data[0])
 
@@ -174,10 +169,10 @@ async def validate_key(
         api_key = read_secret(key["vault_secret_id"])
     except Exception as e:
         logger.error("Vault read failed: %s", e)
-        raise _error_response(502, "VAULT_ERROR", "Failed to retrieve key from vault") from e
+        raise error_response(502, "VAULT_ERROR", "Failed to retrieve key from vault") from e
 
     if not api_key:
-        raise _error_response(502, "VAULT_ERROR", "Key not found in vault") from None
+        raise error_response(502, "VAULT_ERROR", "Key not found in vault") from None
 
     is_valid, error_message = await validate_provider_key(key["provider"], api_key)
 
@@ -246,7 +241,7 @@ async def activate_key(
             except Exception:
                 logger.error("Failed to re-activate key %s during rollback", deactivated_key_id)
         if "uq_provider_keys_one_active" in str(e):
-            raise _error_response(409, "ACTIVE_KEY_CONFLICT", "Another key is already active for this provider") from e
+            raise error_response(409, "ACTIVE_KEY_CONFLICT", "Another key is already active for this provider") from e
         raise
     return _key_response(result.data[0])
 
@@ -264,7 +259,7 @@ async def delete_key(
         delete_secret(key["vault_secret_id"])
     except Exception as e:
         logger.error("Failed to delete vault secret %s: %s", key["vault_secret_id"], e)
-        raise _error_response(502, "VAULT_ERROR", "Failed to delete key from vault — please retry") from e
+        raise error_response(502, "VAULT_ERROR", "Failed to delete key from vault — please retry") from e
 
     client = get_service_client()
     client.table("provider_keys").delete().eq("id", str(key_id)).execute()
