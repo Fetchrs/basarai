@@ -135,8 +135,9 @@ def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
         once; wait for one to finish before starting another.
         """
 
-        async def start(db, user) -> dict:
-            brand = brands.get_owned_brand(db, user, brand_id)
+        brand = await call_service(lambda db, user: brands.get_owned_brand(db, user, brand_id))
+
+        async def start(db, _user) -> dict:
             try:
                 return await generations.start_generation(
                     db,

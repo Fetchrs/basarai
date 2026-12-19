@@ -136,13 +136,14 @@ async def start_generation(
     Input, Logo, Provider Key and in-progress limit problems raise before anything is
     stored. Everything after that (the Provider call, resize, watermark, upload) ends
     up on the row as `succeeded` or `failed`; read it back with `get_generation`.
+    Database calls run in a worker thread: the limit check can wait on a lock.
     """
     body = parse_input(GenerateRequest, request)
     if body.logo_mode in _LOGO_STAMP_MODES and not brand.get("logo_path"):
         raise LogoRequiredError()
-    active_key = _active_key(client, brand["id"], body.provider.value)
+    active_key = await asyncio.to_thread(_active_key, client, brand["id"], body.provider.value)
 
-    row = _insert_pending(client, brand["id"], body)
+    row = await asyncio.to_thread(_insert_pending, client, brand["id"], body)
     logger.info(
         "generate start generation_id=%s brand_id=%s provider=%s preset=%s logo_mode=%s",
         row["id"], brand["id"], body.provider.value,
@@ -188,83 +189,22 @@ def _insert_pending(client: Client, brand_id: str, body: GenerateRequest) -> dic
 async def _make_image(
     client: Client, brand: dict, row: dict, active_key: dict, call_provider: ProviderCall
 ) -> None:
-    """Drive a pending Generation to `succeeded` or `failed`. Never raises."""
+    """Drive a pending Generation to `succeeded` or `failed`. Never raises.
+
+    Everything but the Provider call is blocking (database, Vault, storage, image
+    processing), so it runs in a worker thread and the event loop stays free.
+    """
     generation_id = row["id"]
     brand_id = brand["id"]
     try:
-        claimed = (
-            client.table("generations")
-            .update({"status": "processing"})
-            .eq("id", generation_id)
-            .eq("status", "pending")
-            .execute()
-            .data
-        )
-        if not claimed:
+        request = await asyncio.to_thread(_claim, client, brand, row, active_key)
+        if request is None:
             logger.warning("generate skipped, no longer pending generation_id=%s", generation_id)
             return
-
-        preset = row["platform_preset"]
-        width, height = row["width"], row["height"]
-        aspect_ratio = PRESET_TO_ASPECT_RATIO[preset]
-        full_prompt = compose_full_prompt(
-            user_prompt=row["prompt"],
-            brand_context=_brand_kit_context(client, brand_id, brand["name"]),
-            platform=build_platform_context(
-                preset_id=preset, width=width, height=height, aspect_ratio=aspect_ratio
-            ),
-            logo_mode=row["logo_mode"],
-            brand_has_logo=bool(brand.get("logo_path")),
-        )
-        api_key = read_secret(active_key["vault_secret_id"], client)
-
-        result = await call_provider(
-            ProviderEnum(row["provider"]),
-            api_key=api_key,
-            prompt=full_prompt,
-            width=width,
-            height=height,
-            aspect_ratio=aspect_ratio,
-            model=row["model"],
-        )
-
-        image_bytes = resize_to_preset(result.image_bytes, width, height)
-        if LogoModeEnum(row["logo_mode"]) in _LOGO_STAMP_MODES:
-            logo_bytes = client.storage.from_(settings.STORAGE_BUCKET).download(
-                brand["logo_path"]
-            )
-            image_bytes = apply_watermark(image_bytes, logo_bytes)
-
-        image_path = f"brands/{brand_id}/generations/{generation_id}.png"
-        bucket = client.storage.from_(settings.STORAGE_BUCKET)
-        bucket.upload(image_path, image_bytes, {"content-type": "image/png", "upsert": "false"})
-
-        now_iso = datetime.now(timezone.utc).isoformat()
-        finished = (
-            client.table("generations")
-            .update(
-                {
-                    "status": "succeeded",
-                    "image_path": image_path,
-                    "provider_request_id": result.request_id,
-                    "completed_at": now_iso,
-                }
-            )
-            .eq("id", generation_id)
-            .eq("status", "processing")
-            .execute()
-            .data
-        )
-        if not finished:
-            # Reported as failed while we worked (see STUCK_AFTER); keep no orphan image.
-            logger.warning("generate finished too late generation_id=%s", generation_id)
-            bucket.remove([image_path])
-            return
-        _touch_key(client, active_key["id"], now_iso)
-        logger.info("generate success generation_id=%s brand_id=%s", generation_id, brand_id)
-
+        result = await call_provider(ProviderEnum(row["provider"]), **request)
+        await asyncio.to_thread(_store_image, client, brand, row, active_key, result)
     except ProviderError as e:
-        _mark_failed(client, generation_id, e.code, e.user_message)
+        await asyncio.to_thread(_mark_failed, client, generation_id, e.code, e.user_message)
         logger.info(
             "generate failed code=%s generation_id=%s brand_id=%s",
             e.code, generation_id, brand_id,
@@ -275,9 +215,87 @@ async def _make_image(
             generation_id, brand_id,
         )
         try:
-            _mark_failed(client, generation_id, "INTERNAL_ERROR", "Internal error")
+            await asyncio.to_thread(
+                _mark_failed, client, generation_id, "INTERNAL_ERROR", "Internal error"
+            )
         except Exception:
             logger.exception("could not mark generation failed generation_id=%s", generation_id)
+
+
+def _claim(client: Client, brand: dict, row: dict, active_key: dict) -> dict | None:
+    """Move the Generation to `processing` and build the Provider request.
+
+    Returns None when the Generation is no longer pending, so it has no work left.
+    """
+    claimed = (
+        client.table("generations")
+        .update({"status": "processing"})
+        .eq("id", row["id"])
+        .eq("status", "pending")
+        .execute()
+        .data
+    )
+    if not claimed:
+        return None
+
+    preset = row["platform_preset"]
+    width, height = row["width"], row["height"]
+    aspect_ratio = PRESET_TO_ASPECT_RATIO[preset]
+    full_prompt = compose_full_prompt(
+        user_prompt=row["prompt"],
+        brand_context=_brand_kit_context(client, brand["id"], brand["name"]),
+        platform=build_platform_context(
+            preset_id=preset, width=width, height=height, aspect_ratio=aspect_ratio
+        ),
+        logo_mode=row["logo_mode"],
+        brand_has_logo=bool(brand.get("logo_path")),
+    )
+    return {
+        "api_key": read_secret(active_key["vault_secret_id"], client),
+        "prompt": full_prompt,
+        "width": width,
+        "height": height,
+        "aspect_ratio": aspect_ratio,
+        "model": row["model"],
+    }
+
+
+def _store_image(
+    client: Client, brand: dict, row: dict, active_key: dict, result: ProviderResult
+) -> None:
+    """Fit the Provider's image to its Platform Preset, stamp the Logo, store it, finish the row."""
+    generation_id = row["id"]
+    image_bytes = resize_to_preset(result.image_bytes, row["width"], row["height"])
+    bucket = client.storage.from_(settings.STORAGE_BUCKET)
+    if LogoModeEnum(row["logo_mode"]) in _LOGO_STAMP_MODES:
+        image_bytes = apply_watermark(image_bytes, bucket.download(brand["logo_path"]))
+
+    image_path = f"brands/{brand['id']}/generations/{generation_id}.png"
+    bucket.upload(image_path, image_bytes, {"content-type": "image/png", "upsert": "false"})
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    finished = (
+        client.table("generations")
+        .update(
+            {
+                "status": "succeeded",
+                "image_path": image_path,
+                "provider_request_id": result.request_id,
+                "completed_at": now_iso,
+            }
+        )
+        .eq("id", generation_id)
+        .eq("status", "processing")
+        .execute()
+        .data
+    )
+    if not finished:
+        # Reported as failed while we worked (see STUCK_AFTER); keep no orphan image.
+        logger.warning("generate finished too late generation_id=%s", generation_id)
+        bucket.remove([image_path])
+        return
+    _touch_key(client, active_key["id"], now_iso)
+    logger.info("generate success generation_id=%s brand_id=%s", generation_id, brand["id"])
 
 
 def list_generations(

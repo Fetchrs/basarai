@@ -349,6 +349,34 @@ async def test_unexpected_failure_after_the_provider_marks_generation_failed(db,
     assert (row["status"], row["error_code"]) == ("failed", "INTERNAL_ERROR")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider_call",
+    [
+        _provider_returning(_png()),
+        _provider_raising(ProviderError("CONTENT_POLICY", "The provider refused this prompt.")),
+    ],
+    ids=["succeeds", "fails"],
+)
+async def test_a_generation_never_blocks_the_event_loop_on_database_or_storage(db, provider_call):
+    owned = db.add_brand(ALICE.id, "Stamped", logo_path="brands/stamped/logo.png")
+    db.objects[owned["logo_path"]] = _png(32, 32)
+    db.add_active_key(owned["id"], "openai")
+    background = FakeBackground()
+    db.calling_threads.clear()
+
+    started = await generations.start_generation(
+        db, owned, _request(logo_mode="watermark"),
+        call_provider=provider_call, run_in_background=background,
+    )
+    await background.run_all()
+
+    assert db.rows("generations")[0]["status"] in ("succeeded", "failed")
+    assert started["status"] == "pending"
+    assert db.calling_threads
+    assert threading.get_ident() not in db.calling_threads
+
+
 # Stuck Generations: background work dies with the process, so old in-progress rows end.
 
 

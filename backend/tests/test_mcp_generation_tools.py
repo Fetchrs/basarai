@@ -2,6 +2,7 @@
 
 import base64
 import io
+import threading
 from datetime import datetime, timedelta, timezone
 
 import anyio
@@ -105,6 +106,18 @@ async def test_generate_image_returns_a_pending_generation_the_web_history_shows
     history = generations.list_generations(db, owned)
     assert [row["id"] for row in history.rows] == [started["id"]]
     assert history.rows[0]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_generate_image_never_blocks_the_event_loop_on_the_database(db, brand, runtime):
+    db.calling_threads.clear()
+
+    async with connect_agent(db, ALICE, runtime) as agent:
+        result = await agent.call_tool("generate_image", _generate_args(brand))
+
+    assert not result.isError
+    assert db.calling_threads
+    assert threading.get_ident() not in db.calling_threads
 
 
 @pytest.mark.asyncio
