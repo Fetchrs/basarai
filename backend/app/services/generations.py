@@ -27,6 +27,7 @@ from app.core.vault import read_secret
 from app.models.generation import GenerateRequest, LogoModeEnum, ProviderEnum
 from app.services.error_mapping import classify_provider_error
 from app.services.errors import (
+    GenerationLimitReachedError,
     GenerationNotFoundError,
     InvalidInputError,
     LogoRequiredError,
@@ -53,6 +54,8 @@ PROVIDER_TIMEOUT_SECONDS = 120.0
 STUCK_AFTER = timedelta(seconds=PROVIDER_TIMEOUT_SECONDS + 120)
 STUCK_ERROR_CODE = "INTERRUPTED"
 STUCK_ERROR_MESSAGE = "This Generation stopped before it finished. Please try again."
+# How many Generations one User may have in progress at once, across all their Brands.
+IN_PROGRESS_LIMIT = 3
 
 _LOGO_STAMP_MODES = (LogoModeEnum.watermark, LogoModeEnum.both)
 
@@ -127,9 +130,9 @@ async def start_generation(
 ) -> dict:
     """Store a pending Generation for `brand`, hand the work to the background, return the row.
 
-    Input, Logo and Provider Key problems raise before anything is stored. Everything
-    after that (the Provider call, resize, watermark, upload) ends up on the row as
-    `succeeded` or `failed`; read it back with `get_generation`.
+    Input, Logo, Provider Key and in-progress limit problems raise before anything is
+    stored. Everything after that (the Provider call, resize, watermark, upload) ends
+    up on the row as `succeeded` or `failed`; read it back with `get_generation`.
     """
     body = parse_input(GenerateRequest, request)
     if body.logo_mode in _LOGO_STAMP_MODES and not brand.get("logo_path"):
@@ -147,26 +150,36 @@ async def start_generation(
 
 
 def _insert_pending(client: Client, brand_id: str, body: GenerateRequest) -> dict:
+    """Store a pending Generation unless the Brand's owner is at IN_PROGRESS_LIMIT.
+
+    The database function counts and inserts under a per-owner lock, so parallel
+    starts cannot slip past the limit. Stuck rows (see STUCK_AFTER) don't count.
+    """
     width, height, _label = PLATFORM_PRESETS[body.platform_preset.value]
-    return (
-        client.table("generations")
-        .insert(
+    stuck_before = datetime.now(timezone.utc) - STUCK_AFTER
+    rows = (
+        client.rpc(
+            "insert_pending_generation",
             {
-                "id": str(uuid4()),
-                "brand_id": brand_id,
-                "prompt": body.prompt,
-                "provider": body.provider.value,
-                "model": MODEL_FOR_PROVIDER[body.provider.value],
-                "platform_preset": body.platform_preset.value,
-                "width": width,
-                "height": height,
-                "logo_mode": body.logo_mode.value,
-                "status": "pending",
-            }
+                "p_id": str(uuid4()),
+                "p_brand_id": brand_id,
+                "p_prompt": body.prompt,
+                "p_provider": body.provider.value,
+                "p_model": MODEL_FOR_PROVIDER[body.provider.value],
+                "p_platform_preset": body.platform_preset.value,
+                "p_width": width,
+                "p_height": height,
+                "p_logo_mode": body.logo_mode.value,
+                "p_limit": IN_PROGRESS_LIMIT,
+                "p_stuck_before": stuck_before.isoformat(),
+            },
         )
         .execute()
-        .data[0]
+        .data
     )
+    if not rows:
+        raise GenerationLimitReachedError(IN_PROGRESS_LIMIT)
+    return rows[0]
 
 
 async def _make_image(

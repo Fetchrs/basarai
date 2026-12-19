@@ -57,6 +57,17 @@ class MissingProviderKeyError(DomainError):
         )
 
 
+class GenerationLimitReachedError(DomainError):
+    """The User already has as many Generations in progress as they may have at once."""
+
+    def __init__(self, limit: int):
+        super().__init__(
+            "GENERATION_LIMIT_REACHED",
+            f"You already have {limit} Generations in progress. "
+            "Wait for one to finish, then try again.",
+        )
+
+
 class StorageFailedError(DomainError):
     """Stored data could not be changed; the caller may retry."""
 
