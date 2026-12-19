@@ -113,7 +113,14 @@ async def test_tool_list_is_the_brand_tools(db):
     async with connect_agent(db, ALICE) as agent:
         tools = await agent.list_tools()
 
-    assert {t.name for t in tools.tools} == {"list_brands", "get_brand"}
+    assert {t.name for t in tools.tools} == {
+        "list_brands",
+        "get_brand",
+        "create_brand",
+        "rename_brand",
+        "get_brand_kit",
+        "update_brand_kit",
+    }
 
 
 @pytest.mark.asyncio

@@ -1,12 +1,18 @@
-"""Brand tools."""
+"""Brand and Brand Kit tools."""
 
+from typing import Annotated
 from uuid import UUID
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import Field
 
 from app.mcp_server.tooling import call_service
 from app.models.brand import BrandListItem, BrandResponse
-from app.services import brands
+from app.models.kit import KitResponse, ToneEnum
+from app.services import brand_kits, brands
+
+
+_TONES = ", ".join(tone.value for tone in ToneEnum)
 
 
 def register(mcp: FastMCP) -> None:
@@ -23,3 +29,58 @@ def register(mcp: FastMCP) -> None:
     async def get_brand(brand_id: UUID) -> BrandResponse:
         """Read one of your Brands: name, Logo URL and Brand Kit status."""
         return await call_service(lambda db, user: brands.get_brand(db, user, brand_id))
+
+    @mcp.tool()
+    async def create_brand(name: str) -> BrandResponse:
+        """Create a Brand you own. The name is trimmed, must be 2 to 120 characters,
+        and must differ from your other Brands' names (ignoring case)."""
+        return await call_service(lambda db, user: brands.create_brand(db, user, name))
+
+    @mcp.tool()
+    async def rename_brand(brand_id: UUID, name: str) -> BrandResponse:
+        """Rename one of your Brands, under the same name rules as create_brand."""
+        return await call_service(lambda db, user: brands.rename_brand(db, user, brand_id, name))
+
+    @mcp.tool()
+    async def get_brand_kit(brand_id: UUID) -> KitResponse:
+        """Read one of your Brands' Brand Kit: its answers (tagline, tone, audience,
+        colors, words to avoid), the summary derived from them, and its status
+        (not_started, in_progress or complete)."""
+        return await call_service(
+            lambda db, user: brand_kits.get_brand_kit(db, brands.get_owned_brand(db, user, brand_id))
+        )
+
+    # The answers are plain values, not KitAnswers, so the service checks them
+    # with the web's rules and its error names the field and the rule broken.
+    @mcp.tool()
+    async def update_brand_kit(
+        brand_id: UUID,
+        tagline: Annotated[str | None, Field(description="Up to 160 characters.")] = None,
+        tone: Annotated[str | None, Field(description=f"One of: {_TONES}.")] = None,
+        audience: Annotated[str | None, Field(description="2 to 500 characters.")] = None,
+        colors: Annotated[
+            list[str] | None, Field(description="Up to 3 hex colors, such as #FF6600.")
+        ] = None,
+        avoid_words: Annotated[
+            str | None, Field(description="Words to avoid, up to 500 characters.")
+        ] = None,
+    ) -> KitResponse:
+        """Replace one of your Brands' Brand Kit answers, then return the Brand Kit
+        with its refreshed summary and status.
+
+        Every answer is replaced: one you leave out is cleared, so call
+        get_brand_kit first to keep the answers you are not changing. The Brand
+        Kit is complete once it has a tone, an audience and at least one color.
+        """
+        answers = {
+            "tagline": tagline,
+            "tone": tone,
+            "audience": audience,
+            "colors": colors or [],
+            "avoid_words": avoid_words,
+        }
+        return await call_service(
+            lambda db, user: brand_kits.update_brand_kit(
+                db, brands.get_owned_brand(db, user, brand_id), answers
+            )
+        )
