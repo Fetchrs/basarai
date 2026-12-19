@@ -92,7 +92,7 @@ async def generate_image(
     brand = _get_brand_or_404(brand_id, current_user)
     with domain_errors_as_http():
         row = await generation_service.start_generation(get_service_client(), brand, body)
-    return _build_response(row, brand["name"])
+    return _build_response(row, brand.name)
 
 
 @router.get("/generations", response_model=GenerationHistoryPage)
@@ -124,7 +124,7 @@ async def get_generation_detail(
     brand = _get_brand_or_404(brand_id, current_user)
     with domain_errors_as_http():
         row = generation_service.get_generation(get_service_client(), brand, generation_id)
-    return _build_detail_response(row, brand["name"])
+    return _build_detail_response(row, brand.name)
 
 
 @router.delete("/generations/{generation_id}", status_code=204)

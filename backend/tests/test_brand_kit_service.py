@@ -50,7 +50,7 @@ def test_update_with_all_required_answers_completes_kit_and_writes_summary(db, b
         "Avoid: cheap"
     )
     assert brand_kits.get_brand_kit(db, brand) == kit
-    assert brands.get_brand(db, ALICE, brand["id"]).kit_status == "complete"
+    assert brands.get_brand(db, ALICE, brand.id).kit_status == "complete"
 
 
 def test_partial_answers_leave_kit_in_progress(db, brand):

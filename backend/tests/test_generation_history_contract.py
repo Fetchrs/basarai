@@ -14,6 +14,7 @@ from fastapi import HTTPException  # noqa: E402
 from storage3.exceptions import StorageException  # noqa: E402
 
 from app.routers import generations  # noqa: E402
+from app.services.brands import OwnedBrand  # noqa: E402
 from app.routers.generations import (  # noqa: E402
     PROMPT_EXCERPT_LENGTH,
     _build_detail_response,
@@ -264,12 +265,23 @@ class FakeSupabaseClient:
         return FakeQuery(self, table_name)
 
 
+def _test_brand(brand_id) -> OwnedBrand:
+    return OwnedBrand(
+        id=str(brand_id),
+        owner_user_id="user-1",
+        name="Test Brand",
+        logo_path=None,
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+
+
 async def _delete_generation_with_fake_client(monkeypatch, fake_client):
     monkeypatch.setattr(generations, "get_service_client", lambda: fake_client)
     monkeypatch.setattr(
         generations,
         "_get_brand_or_404",
-        lambda brand_id, user_id: {"id": str(brand_id), "name": "Test Brand"},
+        lambda brand_id, user_id: _test_brand(brand_id),
     )
     await generations.delete_generation(
         UUID("10000000-0000-0000-0000-000000000001"),
@@ -331,7 +343,7 @@ async def _get_detail_with_fake_client(monkeypatch, fake_client):
     monkeypatch.setattr(
         generations,
         "_get_brand_or_404",
-        lambda brand_id, user_id: {"id": str(brand_id), "name": "Test Brand"},
+        lambda brand_id, user_id: _test_brand(brand_id),
     )
     return await generations.get_generation_detail(
         UUID("10000000-0000-0000-0000-000000000001"),
@@ -386,7 +398,9 @@ async def test_generate_at_the_in_progress_limit_is_429_and_stores_nothing(monke
             created_at=datetime.now(timezone.utc).isoformat(),
         )
     monkeypatch.setattr(generations, "get_service_client", lambda: db)
-    monkeypatch.setattr(generations, "_get_brand_or_404", lambda brand_id, user: brand)
+    monkeypatch.setattr(
+        generations, "_get_brand_or_404", lambda brand_id, user: OwnedBrand.from_row(brand)
+    )
 
     with pytest.raises(HTTPException) as exc_info:
         await generations.generate_image(

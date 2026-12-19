@@ -69,7 +69,7 @@ async def delete_brand(
     current_user: User = Depends(get_current_user),
 ):
     brand = owned_brand_or_404(brand_id, current_user)
-    if body.confirm_name != brand["name"]:
+    if body.confirm_name != brand.name:
         raise error_response(
             400, "NAME_MISMATCH", "Confirmation name does not match brand name"
         )
@@ -90,11 +90,11 @@ async def delete_brand(
             logger.warning(f"Failed to delete generation image {gen['image_path']}: {e}")
 
     # Step 2: Delete brand logo from storage
-    if brand.get("logo_path"):
+    if brand.logo_path:
         try:
-            client.storage.from_(settings.STORAGE_BUCKET).remove([brand["logo_path"]])
+            client.storage.from_(settings.STORAGE_BUCKET).remove([brand.logo_path])
         except Exception as e:
-            logger.warning(f"Failed to delete logo {brand['logo_path']}: {e}")
+            logger.warning(f"Failed to delete logo {brand.logo_path}: {e}")
 
     # Step 3: Delete Vault secrets for provider keys
     keys_result = (
@@ -147,7 +147,7 @@ async def upload_logo(
     storage_path = f"brands/{brand_id}/logo.{ext}"
 
     client = get_service_client()
-    old_logo_path = brand.get("logo_path")
+    old_logo_path = brand.logo_path
 
     client.storage.from_(settings.STORAGE_BUCKET).upload(
         storage_path, resized_bytes, {"content-type": mime_type, "upsert": "true"}
@@ -189,12 +189,12 @@ async def upload_logo(
 @router.delete("/{brand_id}/logo", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_logo(brand_id: UUID, current_user: User = Depends(get_current_user)):
     brand = owned_brand_or_404(brand_id, current_user)
-    if not brand.get("logo_path"):
+    if not brand.logo_path:
         raise error_response(404, "LOGO_NOT_FOUND", "Brand has no logo to delete")
 
     client = get_service_client()
     try:
-        client.storage.from_(settings.STORAGE_BUCKET).remove([brand["logo_path"]])
+        client.storage.from_(settings.STORAGE_BUCKET).remove([brand.logo_path])
     except Exception as e:
         logger.warning(f"Failed to delete logo from storage: {e}")
     client.table("brands").update({"logo_path": None}).eq(

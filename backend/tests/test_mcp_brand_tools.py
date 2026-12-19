@@ -3,7 +3,7 @@
 import pytest
 
 from app.core.auth import User
-from app.services import brand_kits
+from app.services import brand_kits, brands
 from tests.fakes import FakeSupabase
 from tests.mcp_support import connect_agent
 
@@ -95,7 +95,7 @@ async def test_rename_brand_of_another_user_reads_as_not_found(db):
 @pytest.mark.asyncio
 async def test_get_brand_kit_returns_the_answers_summary_and_status(db):
     brand = db.add_brand(ALICE.id, "Acme")
-    brand_kits.update_brand_kit(db, brand, {"tagline": "Coffee, fast", "tone": "playful"})
+    brand_kits.update_brand_kit(db, brands.get_owned_brand(db, ALICE, brand["id"]), {"tagline": "Coffee, fast", "tone": "playful"})
 
     async with connect_agent(db, ALICE) as agent:
         result = await agent.call_tool("get_brand_kit", {"brand_id": brand["id"]})
@@ -145,7 +145,7 @@ async def test_get_brand_kit_of_another_users_brand_reads_as_not_found(db):
 @pytest.mark.asyncio
 async def test_update_brand_kit_replaces_the_answers_and_refreshes_status_and_summary(db):
     brand = db.add_brand(ALICE.id, "Acme")
-    brand_kits.update_brand_kit(db, brand, {"tagline": "Old line", "avoid_words": "cheap"})
+    brand_kits.update_brand_kit(db, brands.get_owned_brand(db, ALICE, brand["id"]), {"tagline": "Old line", "avoid_words": "cheap"})
 
     async with connect_agent(db, ALICE) as agent:
         updated = await agent.call_tool(
@@ -192,7 +192,7 @@ async def test_update_brand_kit_with_an_invalid_answer_is_a_tool_error_naming_th
     db, answers, error
 ):
     brand = db.add_brand(ALICE.id, "Acme")
-    brand_kits.update_brand_kit(db, brand, {"tagline": "Coffee, fast"})
+    brand_kits.update_brand_kit(db, brands.get_owned_brand(db, ALICE, brand["id"]), {"tagline": "Coffee, fast"})
 
     async with connect_agent(db, ALICE) as agent:
         result = await agent.call_tool("update_brand_kit", {"brand_id": brand["id"], **answers})

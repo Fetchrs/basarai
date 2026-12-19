@@ -52,6 +52,6 @@ def domain_errors_as_http():
         raise http_error(exc) from exc
 
 
-def owned_brand_or_404(brand_id: UUID, user: User) -> dict:
+def owned_brand_or_404(brand_id: UUID, user: User) -> brand_service.OwnedBrand:
     with domain_errors_as_http():
         return brand_service.get_owned_brand(get_service_client(), user, brand_id)
