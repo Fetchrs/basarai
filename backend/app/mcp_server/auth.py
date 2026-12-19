@@ -9,6 +9,7 @@ apply here, and that rule is left untouched.
 """
 
 import logging
+import time
 
 import anyio
 import httpx
@@ -27,6 +28,10 @@ _CLERK_VERIFY_URL = "https://api.clerk.com/oauth_applications/access_tokens/veri
 
 # Calls to Clerk run in worker threads; 30 s covers a slow Clerk without hanging an Agent.
 _clerk_http = httpx.Client(timeout=30.0)
+
+# Clerk's authorization server metadata, with the monotonic time it was fetched.
+_authorization_server_metadata: tuple[float, dict] | None = None
+_METADATA_CACHE_SECONDS = 3600
 
 
 class AgentAccessToken(AccessToken):
@@ -138,6 +143,27 @@ def _as_list(value: object) -> list:
     if isinstance(value, list):
         return value
     return [value] if value is not None else []
+
+
+def authorization_server_metadata() -> dict:
+    """Clerk's RFC 8414 metadata, fetched once an hour.
+
+    Older MCP clients look for it on the MCP server's own host. Raises
+    httpx.HTTPError when Clerk can't be reached or fails, ValueError when it
+    answers with something other than a JSON object.
+    """
+    global _authorization_server_metadata
+    if _authorization_server_metadata is not None:
+        fetched_at, metadata = _authorization_server_metadata
+        if time.monotonic() - fetched_at < _METADATA_CACHE_SECONDS:
+            return metadata
+    response = _clerk_http.get(f"{settings.CLERK_ISSUER}/.well-known/oauth-authorization-server")
+    response.raise_for_status()
+    metadata = response.json()
+    if not isinstance(metadata, dict):
+        raise ValueError("Clerk's authorization server metadata is not a JSON object")
+    _authorization_server_metadata = (time.monotonic(), metadata)
+    return metadata
 
 
 def _reject(reason: str) -> None:

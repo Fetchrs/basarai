@@ -23,6 +23,6 @@ export default clerkMiddleware(async (auth, req) => {
 // are proxied to FastAPI, which checks them itself; the middleware skips them.
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|mcp(?:/|$)|\\.well-known/oauth-protected-resource|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|mcp(?:/|$)|\\.well-known/oauth-(?:protected-resource|authorization-server)|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 }
