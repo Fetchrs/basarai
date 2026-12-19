@@ -26,8 +26,8 @@ def get_brand_kit(client: Client, brand: dict) -> KitResponse:
 
 def update_brand_kit(client: Client, brand: dict, answers: KitAnswers | dict) -> KitResponse:
     """Replace all Brand Kit answers, then refresh the status and summary from them."""
-    a = parse_input(KitAnswers, answers)
-    tone = a.tone.value if a.tone else None
+    checked = parse_input(KitAnswers, answers)
+    tone = checked.tone.value if checked.tone else None
 
     existing_result = (
         client.table("brand_kits")
@@ -39,19 +39,19 @@ def update_brand_kit(client: Client, brand: dict, answers: KitAnswers | dict) ->
     existing = existing_result.data if existing_result is not None else None
 
     new_status = derive_status(
-        tagline=a.tagline,
+        tagline=checked.tagline,
         tone=tone,
-        audience=a.audience,
-        colors=a.colors,
-        avoid_words=a.avoid_words,
+        audience=checked.audience,
+        colors=checked.colors,
+        avoid_words=checked.avoid_words,
     )
     summary = derive_summary(
         brand_name=brand["name"],
-        tagline=a.tagline,
+        tagline=checked.tagline,
         tone=tone,
-        audience=a.audience,
-        colors=a.colors,
-        avoid_words=a.avoid_words,
+        audience=checked.audience,
+        colors=checked.colors,
+        avoid_words=checked.avoid_words,
     )
     if new_status == KitStatusEnum.complete:
         if (
@@ -67,11 +67,11 @@ def update_brand_kit(client: Client, brand: dict, answers: KitAnswers | dict) ->
 
     payload = {
         "brand_id": brand["id"],
-        "tagline": a.tagline,
+        "tagline": checked.tagline,
         "tone": tone,
-        "audience": a.audience,
-        "colors": a.colors,
-        "avoid_words": a.avoid_words,
+        "audience": checked.audience,
+        "colors": checked.colors,
+        "avoid_words": checked.avoid_words,
         "summary": summary,
         "status": new_status.value,
         "completed_at": completed_at,

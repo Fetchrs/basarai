@@ -24,8 +24,14 @@ from supabase import Client
 
 from app.config import settings
 from app.core.auth import User
+from app.core.supabase import public_url
 from app.core.vault import read_secret
-from app.models.generation import GenerateRequest, LogoModeEnum, ProviderEnum
+from app.models.generation import (
+    GenerateRequest,
+    GenerationStatusEnum,
+    LogoModeEnum,
+    ProviderEnum,
+)
 from app.services.error_mapping import classify_provider_error
 from app.services import brands
 from app.services.errors import (
@@ -49,8 +55,11 @@ from app.services.watermark import apply_watermark
 logger = logging.getLogger(__name__)
 
 HISTORY_PAGE_SIZE = 24
-IN_PROGRESS_STATUSES = ("pending", "processing")
-HISTORY_STATUSES = (*IN_PROGRESS_STATUSES, "succeeded", "failed")
+_PENDING = GenerationStatusEnum.pending.value
+_PROCESSING = GenerationStatusEnum.processing.value
+_SUCCEEDED = GenerationStatusEnum.succeeded.value
+_FAILED = GenerationStatusEnum.failed.value
+IN_PROGRESS_STATUSES = (_PENDING, _PROCESSING)
 PROVIDER_TIMEOUT_SECONDS = 120.0
 # Background work dies with the process. A Generation still in progress this long
 # after it was created has no work left behind it, so it reads as failed.
@@ -229,9 +238,9 @@ def _claim(client: Client, brand: dict, row: dict, active_key: dict) -> dict | N
     """
     claimed = (
         client.table("generations")
-        .update({"status": "processing"})
+        .update({"status": _PROCESSING})
         .eq("id", row["id"])
-        .eq("status", "pending")
+        .eq("status", _PENDING)
         .execute()
         .data
     )
@@ -278,14 +287,14 @@ def _store_image(
         client.table("generations")
         .update(
             {
-                "status": "succeeded",
+                "status": _SUCCEEDED,
                 "image_path": image_path,
                 "provider_request_id": result.request_id,
                 "completed_at": now_iso,
             }
         )
         .eq("id", generation_id)
-        .eq("status", "processing")
+        .eq("status", _PROCESSING)
         .execute()
         .data
     )
@@ -309,7 +318,7 @@ def list_generations(
     """One page of the Brand's history, newest first, filterable by Provider and status."""
     if provider is not None and provider not in {p.value for p in ProviderEnum}:
         raise InvalidInputError(f"Invalid provider filter: {provider}")
-    if status is not None and status not in HISTORY_STATUSES:
+    if status is not None and status not in {s.value for s in GenerationStatusEnum}:
         raise InvalidInputError(f"Invalid status filter: {status}")
 
     fail_stuck_generations(client, brand)
@@ -352,7 +361,7 @@ def get_generation(client: Client, brand: dict, generation_id: UUID | str) -> di
     if _is_stuck(row):
         failed = _mark_failed(client, row["id"], STUCK_ERROR_CODE, STUCK_ERROR_MESSAGE)
         row = failed[0] if failed else _find_generation(client, brand, generation_id)
-    logger.info(
+    logger.debug(
         "history detail brand_id=%s generation_id=%s status=%s",
         brand["id"], generation_id, row.get("status"),
     )
@@ -382,12 +391,16 @@ def owned_brand_of_generation(client: Client, user: User, generation_id: UUID | 
 
 def image_url(image_path: str | None) -> str | None:
     """The public URL of a stored Generation image."""
-    if not image_path:
-        return None
-    return (
-        f"{settings.SUPABASE_URL}/storage/v1/object/public/"
-        f"{settings.STORAGE_BUCKET}/{image_path}"
-    )
+    return public_url(image_path) if image_path else None
+
+
+def with_image_url(row: dict) -> dict:
+    """The row as adapters shape it: its stored image as `image_url`.
+
+    The response models take the fields they need and drop the rest, the
+    storage path included.
+    """
+    return {**row, "image_url": image_url(row.get("image_path"))}
 
 
 def read_image(client: Client, row: dict) -> bytes:
@@ -532,7 +545,7 @@ def _mark_failed(client: Client, generation_id: str, code: str, message: str) ->
 
 def _failure(code: str, message: str) -> dict:
     return {
-        "status": "failed",
+        "status": _FAILED,
         "error_code": code,
         "error_message": (message or "")[:1000],
         "completed_at": datetime.now(timezone.utc).isoformat(),

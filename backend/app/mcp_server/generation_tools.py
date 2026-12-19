@@ -10,7 +10,6 @@ from uuid import UUID
 import anyio
 from mcp import types
 from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field
 
 from app.mcp_server.auth import call_service
@@ -45,20 +44,22 @@ class GenerationRuntime:
     poll_interval_seconds: float = 1.0
 
 
-class Option(BaseModel):
+class Choice(BaseModel):
+    """One value generate_image accepts, as `id`, with a label to show people."""
+
     id: str
     label: str
 
 
-class PlatformPresetOption(Option):
+class PlatformPresetChoice(Choice):
     width: int
     height: int
 
 
 class GenerationOptions(BaseModel):
-    providers: list[Option]
-    platform_presets: list[PlatformPresetOption]
-    logo_modes: list[Option]
+    providers: list[Choice]
+    platform_presets: list[PlatformPresetChoice]
+    logo_modes: list[Choice]
 
 
 _PROVIDER_LABELS = {ProviderEnum.openai: "OpenAI", ProviderEnum.gemini: "Gemini"}
@@ -109,12 +110,12 @@ def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
         The watermark and both Logo Modes need a Brand with a Logo.
         """
         return GenerationOptions(
-            providers=[Option(id=p.value, label=_PROVIDER_LABELS[p]) for p in ProviderEnum],
+            providers=[Choice(id=p.value, label=_PROVIDER_LABELS[p]) for p in ProviderEnum],
             platform_presets=[
-                PlatformPresetOption(id=preset_id, label=label, width=width, height=height)
+                PlatformPresetChoice(id=preset_id, label=label, width=width, height=height)
                 for preset_id, (width, height, label) in PLATFORM_PRESETS.items()
             ],
-            logo_modes=[Option(id=m.value, label=_LOGO_MODE_LABELS[m]) for m in LogoModeEnum],
+            logo_modes=[Choice(id=m.value, label=_LOGO_MODE_LABELS[m]) for m in LogoModeEnum],
         )
 
     @mcp.tool()
@@ -220,22 +221,7 @@ def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
 
 
 def _generation_out(row: dict) -> GenerationOut:
-    return GenerationOut(
-        id=row["id"],
-        brand_id=row["brand_id"],
-        status=row["status"],
-        prompt=row["prompt"],
-        provider=row["provider"],
-        platform_preset=row["platform_preset"],
-        width=row["width"],
-        height=row["height"],
-        logo_mode=row["logo_mode"],
-        image_url=generations.image_url(row.get("image_path")),
-        error_code=row.get("error_code"),
-        error_message=row.get("error_message"),
-        created_at=row["created_at"],
-        completed_at=row.get("completed_at"),
-    )
+    return GenerationOut.model_validate(generations.with_image_url(row))
 
 
 async def _generation_result(row: dict) -> types.CallToolResult:
@@ -265,11 +251,15 @@ def _status_line(out: GenerationOut) -> str:
 async def _preview(row: dict) -> str | None:
     """A base64 PNG of the image, PREVIEW_LONG_SIDE on its long side, or None if
     the stored image can't be read; the URL still points to it."""
-    try:
-        png = await call_service(
-            lambda db, _user: shrink_to_fit(generations.read_image(db, row), PREVIEW_LONG_SIDE)
-        )
-    except ToolError:
-        logger.warning("generation preview unavailable generation_id=%s", row["id"])
-        return None
-    return base64.b64encode(png).decode()
+
+    def shrink(db, _user) -> bytes | None:
+        try:
+            return shrink_to_fit(generations.read_image(db, row), PREVIEW_LONG_SIDE)
+        except Exception as exc:
+            logger.warning(
+                "generation preview unavailable generation_id=%s error=%s", row["id"], exc
+            )
+            return None
+
+    png = await call_service(shrink)
+    return base64.b64encode(png).decode() if png is not None else None

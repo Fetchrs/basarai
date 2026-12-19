@@ -146,6 +146,23 @@ async def test_succeeded_generation_returns_its_url_and_a_small_preview(
     assert preview.size == (288, 512)
 
 
+@pytest.mark.asyncio
+async def test_succeeded_generation_whose_image_cannot_be_read_still_returns_its_url(
+    db, brand, runtime, caplog
+):
+    done = db.add_generation(brand["id"])
+    del db.objects[done["image_path"]]
+
+    async with connect_agent(db, ALICE, runtime) as agent:
+        result = await agent.call_tool("get_generation", {"generation_id": done["id"]})
+
+    assert not result.isError
+    assert result.structuredContent["image_url"].endswith(f"/generations/{done['id']}.png")
+    assert [block.type for block in result.content] == ["text"]
+    assert "preview unavailable" in caplog.text
+    assert not [r for r in caplog.records if r.exc_info]
+
+
 # Following a running Generation
 
 

@@ -12,8 +12,8 @@ from uuid import UUID
 from postgrest.exceptions import APIError
 from supabase import Client
 
-from app.config import settings
 from app.core.auth import User
+from app.core.supabase import public_url
 from app.models.brand import BrandListItem, BrandResponse, CreateBrandRequest
 from app.services.errors import BrandNotFoundError, ConflictError, parse_input
 
@@ -100,7 +100,7 @@ def rename_brand(client: Client, user: User, brand_id: UUID | str, name: str) ->
 def brand_logo_url(logo_path: str | None, updated_at: str | None = None) -> str | None:
     if logo_path is None:
         return None
-    logo_url = f"{settings.SUPABASE_URL}/storage/v1/object/public/{settings.STORAGE_BUCKET}/{logo_path}"
+    logo_url = public_url(logo_path)
     if updated_at:
         return f"{logo_url}?{urlencode({'v': updated_at})}"
     return logo_url
