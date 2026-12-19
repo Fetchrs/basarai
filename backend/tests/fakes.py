@@ -6,6 +6,7 @@ writes return the affected rows, and a unique violation raises postgrest's
 APIError with the constraint name in its message.
 """
 
+import threading
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import uuid4
@@ -207,7 +208,44 @@ class _Rpc:
     def execute(self):
         if self.fn == "read_vault_secret":
             return SimpleNamespace(data=self.store.secrets.get(self.params["secret_id"]))
+        if self.fn == "insert_pending_generation":
+            return SimpleNamespace(data=self._insert_pending_generation())
         raise NotImplementedError(self.fn)
+
+    def _insert_pending_generation(self) -> list[dict]:
+        """Mirrors supabase/migrations/00017: count and insert under a per-owner lock."""
+        p = self.params
+        brand = next((b for b in self.store.rows("brands") if b["id"] == p["p_brand_id"]), None)
+        if brand is None:
+            raise APIError({"message": f"brand {p['p_brand_id']} not found", "code": "P0002"})
+        owner = brand["owner_user_id"]
+        with self.store.owner_lock(owner):
+            owned = {b["id"] for b in self.store.rows("brands") if b["owner_user_id"] == owner}
+            in_progress = [
+                g for g in self.store.rows("generations")
+                if g["brand_id"] in owned
+                and g["status"] in ("pending", "processing")
+                and not _earlier(g["created_at"], p["p_stuck_before"])
+            ]
+            if len(in_progress) >= p["p_limit"]:
+                return []
+            row = {
+                **_NULLABLE_COLUMNS["generations"],
+                "id": p["p_id"],
+                "brand_id": p["p_brand_id"],
+                "prompt": p["p_prompt"],
+                "provider": p["p_provider"],
+                "model": p["p_model"],
+                "platform_preset": p["p_platform_preset"],
+                "width": p["p_width"],
+                "height": p["p_height"],
+                "logo_mode": p["p_logo_mode"],
+                "status": "pending",
+                "created_at": _now(),
+                "updated_at": _now(),
+            }
+            self.store.rows("generations").append(row)
+            return [dict(row)]
 
 
 class FakeSupabase:
@@ -217,6 +255,13 @@ class FakeSupabase:
         self.secrets: dict[str, str] = {}
         self.storage_error: Exception | None = None
         self.storage = _Storage(self)
+        self._owner_locks: dict[str, threading.Lock] = {}
+        self._owner_locks_guard = threading.Lock()
+
+    def owner_lock(self, owner_user_id: str) -> threading.Lock:
+        """Stands in for the database's per-owner advisory lock."""
+        with self._owner_locks_guard:
+            return self._owner_locks.setdefault(owner_user_id, threading.Lock())
 
     def rows(self, table: str) -> list[dict]:
         return self.tables.setdefault(table, [])

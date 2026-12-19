@@ -1,5 +1,7 @@
 import asyncio
 import io
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -11,6 +13,7 @@ from app.models.generation import GenerateRequest
 from app.services import brands, generations
 from app.services.errors import (
     BrandNotFoundError,
+    GenerationLimitReachedError,
     GenerationNotFoundError,
     InvalidInputError,
     LogoRequiredError,
@@ -405,3 +408,108 @@ async def test_background_work_finishing_after_its_generation_was_reported_stuck
     row = generations.get_generation(db, brand, started["id"])
     assert (row["status"], row["error_code"]) == ("failed", "INTERRUPTED")
     assert not any("generations" in path for path in db.objects)
+
+
+# In-progress cap: a User may have at most 3 Generations pending or processing at once.
+
+
+def _still_running(work) -> None:
+    """A background runner whose work never ends, so its Generation stays in progress."""
+    work.close()
+
+
+def _start(db, brand, run_in_background=_still_running):
+    return generations.start_generation(
+        db,
+        brand,
+        _request(),
+        call_provider=_provider_returning(_png()),
+        run_in_background=run_in_background,
+    )
+
+
+@pytest.fixture
+def other_brand(db):
+    row = db.add_brand(ALICE.id, "Other")
+    return brands.get_owned_brand(db, ALICE, row["id"])
+
+
+@pytest.fixture
+def keys(db, brand, other_brand):
+    db.add_active_key(brand["id"], "openai")
+    db.add_active_key(other_brand["id"], "openai")
+
+
+@pytest.mark.asyncio
+async def test_fourth_in_progress_start_across_brands_is_refused_and_stores_nothing(
+    db, brand, other_brand, keys
+):
+    _in_progress(db, brand, "pending", seconds=5)
+    _in_progress(db, other_brand, "processing", seconds=5)
+    await _start(db, other_brand)
+
+    with pytest.raises(GenerationLimitReachedError) as raised:
+        await _start(db, brand)
+
+    assert raised.value.code == "GENERATION_LIMIT_REACHED"
+    assert len(db.rows("generations")) == 3
+
+
+@pytest.mark.asyncio
+async def test_start_succeeds_again_once_a_generation_finishes(db, brand, keys):
+    finishing = FakeBackground()
+    await _start(db, brand, run_in_background=finishing)
+    await _start(db, brand)
+    await _start(db, brand)
+    with pytest.raises(GenerationLimitReachedError):
+        await _start(db, brand)
+
+    await finishing.run_all()
+    started = await _start(db, brand)
+
+    assert started["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_stuck_generations_do_not_count_against_the_limit(db, brand, keys):
+    for _ in range(3):
+        _in_progress(db, brand, minutes=10)
+    await _start(db, brand)
+    await _start(db, brand)
+
+    started = await _start(db, brand)
+
+    assert started["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_another_users_generations_do_not_count_against_the_limit(db, brand, keys):
+    bobs = db.add_brand(BOB.id, "Bob Co")
+    for _ in range(3):
+        _in_progress(db, bobs, seconds=5)
+
+    started = await _start(db, brand)
+
+    assert started["status"] == "pending"
+
+
+def test_parallel_starts_never_leave_more_than_three_in_progress(db, brand, other_brand, keys):
+    attempts = 12
+    ready = threading.Barrier(attempts)
+
+    def start(target):
+        ready.wait()
+        try:
+            asyncio.run(_start(db, target))
+            return "started"
+        except GenerationLimitReachedError:
+            return "refused"
+
+    targets = [brand if i % 2 else other_brand for i in range(attempts)]
+    with ThreadPoolExecutor(max_workers=attempts) as pool:
+        outcomes = list(pool.map(start, targets))
+
+    assert outcomes.count("started") == 3
+    assert outcomes.count("refused") == attempts - 3
+    in_progress = [g for g in db.rows("generations") if g["status"] == "pending"]
+    assert len(in_progress) == 3

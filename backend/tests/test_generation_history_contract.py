@@ -367,3 +367,36 @@ async def test_get_generation_detail_succeeded_returns_payload(monkeypatch):
     assert detail.status == "succeeded"
     assert detail.id == "00000000-0000-0000-0000-000000000001"
     assert detail.image_url is not None
+
+
+@pytest.mark.asyncio
+async def test_generate_at_the_in_progress_limit_is_429_and_stores_nothing(monkeypatch):
+    from app.models.generation import GenerateRequest
+    from tests.fakes import FakeSupabase
+
+    db = FakeSupabase()
+    brand = db.add_brand("user-1", "Test Brand")
+    db.add_active_key(brand["id"], "openai")
+    for _ in range(3):
+        db.add_generation(
+            brand["id"],
+            status="processing",
+            image_path=None,
+            completed_at=None,
+            created_at=datetime.now(timezone.utc).isoformat(),
+        )
+    monkeypatch.setattr(generations, "get_service_client", lambda: db)
+    monkeypatch.setattr(generations, "_get_brand_or_404", lambda brand_id, user: brand)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await generations.generate_image(
+            UUID(brand["id"]),
+            GenerateRequest(prompt="A cosy café", provider="openai", platform_preset="instagram_post"),
+            current_user=SimpleNamespace(id="user-1"),
+        )
+
+    assert exc_info.value.status_code == 429
+    error = exc_info.value.detail["error"]
+    assert error["code"] == "GENERATION_LIMIT_REACHED"
+    assert "Wait for one to finish" in error["message"]
+    assert len(db.rows("generations")) == 3
