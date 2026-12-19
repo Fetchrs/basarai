@@ -8,6 +8,8 @@ import type { GenerationDetail } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
 import { HistoryDownloadButton } from './history-download-button'
 import { DeleteGenerationDialog } from './delete-generation-dialog'
+import { STATUS_BADGE_VARIANT } from './history-card'
+import { isGenerationFinal } from '@/lib/generation-poll'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Notice } from '@/components/ui/notice'
@@ -68,6 +70,12 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
         </div>
       )}
 
+      {!isGenerationFinal(detail.status) && (
+        <div className="flex min-h-64 items-center justify-center rounded-lg border border-dashed bg-surface-sunken p-6 text-center text-[13px] text-muted-foreground">
+          This Generation is still being made. This page updates when it finishes.
+        </div>
+      )}
+
       {shouldShowUnavailable && (
         <div className="flex min-h-64 items-center justify-center rounded-lg border border-dashed bg-surface-sunken p-6 text-center text-[13px] text-muted-foreground">
           Image unavailable. The saved metadata is still here, but the stored image could not be loaded.
@@ -84,7 +92,7 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
           <Badge variant="muted" className="normal-case tracking-normal">{detail.provider}</Badge>
           <Badge variant="muted" className="normal-case tracking-normal">{preset?.label ?? detail.platform_preset}</Badge>
           <Badge
-            variant={detail.status === 'failed' ? 'danger' : 'success'}
+            variant={STATUS_BADGE_VARIANT[detail.status]}
             className="normal-case tracking-normal"
           >
             {detail.status}
