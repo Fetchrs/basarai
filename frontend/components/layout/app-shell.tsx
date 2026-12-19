@@ -17,6 +17,7 @@ function isNeutralRoute(pathname: string) {
     pathname.startsWith('/brands/') ||
     pathname === '/account' ||
     pathname.startsWith('/account/') ||
+    pathname === '/connect' ||
     pathname === '/admin' ||
     pathname.startsWith('/admin/')
   )
