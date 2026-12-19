@@ -50,7 +50,7 @@ def test_create_brand_rejects_name_outside_length_rule(db, bad_name):
         brands.create_brand(db, ALICE, bad_name)
 
     assert exc_info.value.code == "VALIDATION_ERROR"
-    assert exc_info.value.message == "Brand name must be between 2 and 120 characters"
+    assert exc_info.value.message == "name: Brand name must be between 2 and 120 characters"
     assert brands.list_brands(db, ALICE) == []
 
 

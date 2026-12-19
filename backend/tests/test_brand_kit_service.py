@@ -90,11 +90,11 @@ def test_clearing_a_required_answer_drops_kit_back_to_in_progress(db, brand):
 @pytest.mark.parametrize(
     ("answers", "message"),
     [
-        ({"colors": ["red"]}, "Invalid hex color: red"),
-        ({"colors": ["#000000", "#111111", "#222222", "#333333"]}, "At most 3 colors are allowed"),
-        ({"tagline": "x" * 161}, "Tagline must be 160 characters or less"),
-        ({"audience": "x"}, "Audience must be at least 2 characters"),
-        ({"avoid_words": "x" * 501}, "Avoid words must be 500 characters or less"),
+        ({"colors": ["red"]}, "colors: Invalid hex color: red"),
+        ({"colors": ["#000000", "#111111", "#222222", "#333333"]}, "colors: At most 3 colors are allowed"),
+        ({"tagline": "x" * 161}, "tagline: Tagline must be 160 characters or less"),
+        ({"audience": "x"}, "audience: Audience must be at least 2 characters"),
+        ({"avoid_words": "x" * 501}, "avoid_words: Avoid words must be 500 characters or less"),
     ],
 )
 def test_invalid_answers_are_rejected_with_actionable_message(db, brand, answers, message):

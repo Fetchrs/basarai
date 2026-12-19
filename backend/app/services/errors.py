@@ -65,7 +65,11 @@ ModelT = TypeVar("ModelT", bound=BaseModel)
 
 
 def parse_input(model: type[ModelT], value: ModelT | dict) -> ModelT:
-    """Validate raw input against `model`, raising InvalidInputError on the first problem."""
+    """Validate raw input against `model`, raising InvalidInputError on the first problem.
+
+    The message names the field and the rule it broke ("colors: Invalid hex
+    color: red"), so a caller can fix that field and retry.
+    """
     if isinstance(value, model):
         return value
     try:
@@ -77,7 +81,6 @@ def parse_input(model: type[ModelT], value: ModelT | dict) -> ModelT:
 def _first_message(exc: PydanticValidationError) -> str:
     error = exc.errors()[0]
     original = (error.get("ctx") or {}).get("error")
-    if isinstance(original, ValueError):
-        return str(original)
+    rule = str(original) if isinstance(original, ValueError) else error["msg"]
     field = ".".join(str(part) for part in error.get("loc", ()))
-    return f"{field}: {error['msg']}" if field else error["msg"]
+    return f"{field}: {rule}" if field else rule
