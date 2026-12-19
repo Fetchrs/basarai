@@ -8,6 +8,7 @@ import {
   Key,
   LogOut,
   Palette,
+  Plug,
   Plus,
   Settings,
   Sliders,
@@ -150,6 +151,16 @@ export function AppSidebar({
             <Badge>Op</Badge>
           </Link>
         )}
+        <Link
+          href="/connect"
+          className={cn(
+            'flex h-[33px] items-center gap-[11px] rounded-[10px] px-[11px] text-[14px] font-medium no-underline transition-colors duration-fast hover:bg-accent',
+            pathname === '/connect' && 'bg-brand-weak',
+          )}
+        >
+          <Plug className="h-[18px] w-[18px] text-muted-foreground" />
+          <span className="flex-1">Connect your Agent</span>
+        </Link>
         <Link
           href="/account"
           className={cn(
