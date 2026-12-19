@@ -11,6 +11,7 @@ os.environ.setdefault(
     "CLERK_AUTHORIZED_PARTIES",
     "http://localhost:3000,http://localhost:3001",
 )
+os.environ.setdefault("MCP_RESOURCE_URL", "https://basar.example.com/mcp")
 
 from app.main import app  # noqa: E402
 
