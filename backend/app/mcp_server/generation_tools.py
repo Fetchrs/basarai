@@ -4,7 +4,7 @@ import base64
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Awaitable
 from uuid import UUID
 
 import anyio
@@ -13,7 +13,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field
 
-from app.mcp_server.tooling import call_async_service, call_service
+from app.mcp_server.auth import call_service
 from app.models.generation import (
     GenerationStatusEnum,
     LogoModeEnum,
@@ -21,7 +21,6 @@ from app.models.generation import (
     ProviderEnum,
 )
 from app.services import brands, generations
-from app.services.errors import DomainError, MissingProviderKeyError
 from app.services.postprocess import shrink_to_fit
 from app.services.presets import PLATFORM_PRESETS
 
@@ -135,31 +134,22 @@ def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
         once; wait for one to finish before starting another.
         """
 
-        brand = await call_service(lambda db, user: brands.get_owned_brand(db, user, brand_id))
+        def start(db, user) -> Awaitable[dict]:
+            brand = brands.get_owned_brand(db, user, brand_id)
+            return generations.start_generation(
+                db,
+                brand,
+                {
+                    "prompt": prompt,
+                    "provider": provider,
+                    "platform_preset": platform_preset,
+                    "logo_mode": logo_mode,
+                },
+                call_provider=runtime.call_provider,
+                run_in_background=runtime.run_in_background,
+            )
 
-        async def start(db, _user) -> dict:
-            try:
-                return await generations.start_generation(
-                    db,
-                    brand,
-                    {
-                        "prompt": prompt,
-                        "provider": provider,
-                        "platform_preset": platform_preset,
-                        "logo_mode": logo_mode,
-                    },
-                    call_provider=runtime.call_provider,
-                    run_in_background=runtime.run_in_background,
-                )
-            except MissingProviderKeyError as exc:
-                raise DomainError(
-                    exc.code,
-                    f"This Brand has no active {provider.value} Provider Key. Provider Keys "
-                    "are managed only in the Basar web app: ask the User to add or "
-                    "activate one on the Brand's Keys page there, then try again.",
-                ) from exc
-
-        return _generation_out(await call_async_service(start))
+        return _generation_out(await call_service(start))
 
     @mcp.tool()
     async def get_generation(generation_id: UUID) -> Annotated[types.CallToolResult, GenerationOut]:

@@ -1,8 +1,8 @@
 """Typed domain errors raised by the service layer.
 
 Service functions raise these instead of HTTP errors. Each adapter (the web
-routes today, the MCP tools later) maps them to its own error shape. Every error
-carries a stable `code` and a message a User or Agent can act on.
+routes and the MCP tools) maps them to its own error shape. Every error carries
+a stable `code` and a message a User or Agent can act on.
 """
 
 from typing import TypeVar
@@ -33,8 +33,8 @@ class GenerationNotFoundError(NotFoundError):
 
 
 class InvalidInputError(DomainError):
-    def __init__(self, message: str, code: str = "VALIDATION_ERROR"):
-        super().__init__(code, message)
+    def __init__(self, message: str):
+        super().__init__("VALIDATION_ERROR", message)
 
 
 class ConflictError(DomainError):
@@ -45,7 +45,8 @@ class LogoRequiredError(DomainError):
     def __init__(self):
         super().__init__(
             "LOGO_REQUIRED",
-            "This logo mode requires an uploaded brand logo. Please upload a logo on the Settings page.",
+            "This Logo Mode stamps the Brand's Logo, and the Brand has no Logo. "
+            "Upload one on the Brand's Settings page.",
         )
 
 
@@ -53,7 +54,8 @@ class MissingProviderKeyError(DomainError):
     def __init__(self, provider: str):
         super().__init__(
             "NO_ACTIVE_KEY",
-            f"No active {provider} key for this brand. Add or activate a key on the Keys page.",
+            f"This Brand has no active {provider} Provider Key. "
+            "Add or activate one on the Brand's Keys page.",
         )
 
 

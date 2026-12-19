@@ -232,9 +232,11 @@ async def test_missing_provider_key_is_a_tool_error_pointing_to_the_web_app(db, 
         result = await agent.call_tool("generate_image", _generate_args(brand, provider="gemini"))
 
     assert result.isError
-    assert "NO_ACTIVE_KEY" in result.content[0].text
-    assert "gemini" in result.content[0].text
-    assert "Basar web app" in result.content[0].text
+    assert result.content[0].text.endswith(
+        "NO_ACTIVE_KEY: This Brand has no active gemini Provider Key. Add or activate one on "
+        "the Brand's Keys page. Provider Keys are managed only in the Basar web app: ask the "
+        "User to do it there, then try again."
+    )
     assert db.rows("generations") == []
 
 
@@ -246,7 +248,11 @@ async def test_watermark_without_a_logo_is_a_tool_error(db, brand, runtime):
         )
 
     assert result.isError
-    assert "LOGO_REQUIRED" in result.content[0].text
+    assert result.content[0].text.endswith(
+        "LOGO_REQUIRED: This Logo Mode stamps the Brand's Logo, and the Brand has no Logo. "
+        "Upload one on the Brand's Settings page. Logos can be uploaded only in the Basar web "
+        "app: ask the User to do it there, or use the none or prompt Logo Mode."
+    )
     assert db.rows("generations") == []
 
 

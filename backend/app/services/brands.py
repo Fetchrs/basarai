@@ -117,7 +117,7 @@ def _duplicate_name_as_conflict():
     except APIError as e:
         if "uq_brands_owner_name_ci" in str(e) or "duplicate key" in str(e):
             raise ConflictError(
-                "DUPLICATE_BRAND_NAME", "A brand with this name already exists"
+                "DUPLICATE_BRAND_NAME", "You already have a Brand with this name"
             ) from e
         raise
 

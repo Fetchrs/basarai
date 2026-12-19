@@ -63,7 +63,7 @@ async def test_rename_brand_to_a_name_another_of_the_users_brands_has_is_a_tool_
         result = await agent.call_tool("rename_brand", {"brand_id": brand["id"], "name": "GLOBEX"})
 
     assert result.isError
-    assert "DUPLICATE_BRAND_NAME: A brand with this name already exists" in result.content[0].text
+    assert "DUPLICATE_BRAND_NAME: You already have a Brand with this name" in result.content[0].text
 
 
 @pytest.mark.asyncio

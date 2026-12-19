@@ -1,23 +1,37 @@
-"""Agent sign-in: Clerk OAuth access tokens mapped to the web app's User.
+"""Agent sign-in, and running service calls as the signed-in User.
 
-Only OAuth access tokens issued for this MCP server are accepted, in either of
-the formats Clerk can issue. A JWT is verified locally and told apart from web
-session tokens by its `typ` header; an opaque `oat_...` token is checked with
-Clerk's Backend API. Both must name MCP_RESOURCE_URL as their audience. Their
-`azp` is the Agent's client id, so the web rule on authorized parties does not
-apply here, and that rule is left untouched.
+Only Clerk OAuth access tokens issued for this MCP server are accepted, in
+either of the formats Clerk can issue. A JWT is verified locally and told apart
+from web session tokens by its `typ` header; an opaque `oat_...` token is
+checked with Clerk's Backend API. Both must name MCP_RESOURCE_URL as their
+audience. Their `azp` is the Agent's client id, so the web rule on authorized
+parties does not apply here, and that rule is left untouched.
+
+A tool body is one `call_service` with a function of (client, user):
+
+    @mcp.tool()
+    async def get_brand(brand_id: UUID) -> BrandResponse:
+        return await call_service(lambda db, user: brands.get_brand(db, user, brand_id))
 """
 
+import inspect
 import logging
 import time
+from contextlib import contextmanager
+from typing import Awaitable, Callable, Iterator, TypeVar
 
 import anyio
 import httpx
 from jwt import PyJWKClientConnectionError, PyJWKClientError, PyJWTError, get_unverified_header
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
+from mcp.server.fastmcp.exceptions import ToolError
+from supabase import Client
 
 from app.config import settings
 from app.core.auth import User, decode_clerk_jwt, resolve_profile
+from app.core.supabase import get_service_client
+from app.services.errors import DomainError, LogoRequiredError, MissingProviderKeyError
 
 logger = logging.getLogger(__name__)
 
@@ -169,3 +183,60 @@ def authorization_server_metadata() -> dict:
 def _reject(reason: str) -> None:
     logger.warning("Rejected MCP bearer token: %s", reason)
     return None
+
+
+# Tool calls
+
+T = TypeVar("T")
+
+# What only the User can fix, in the web app: said to the Agent after the error itself.
+_WEB_APP_ONLY = {
+    MissingProviderKeyError: (
+        "Provider Keys are managed only in the Basar web app: ask the User to do it there, "
+        "then try again."
+    ),
+    LogoRequiredError: (
+        "Logos can be uploaded only in the Basar web app: ask the User to do it there, "
+        "or use the none or prompt Logo Mode."
+    ),
+}
+
+
+def current_user() -> User:
+    """The User the calling Agent signed in as. `/mcp` rejects calls without one."""
+    token = get_access_token()
+    if not isinstance(token, AgentAccessToken):
+        raise ToolError("Not signed in")
+    return token.user
+
+
+@contextmanager
+def domain_errors_as_tool_errors() -> Iterator[None]:
+    """Service errors become tool errors the Agent can act on; anything else is
+    logged and reported without its details."""
+    try:
+        yield
+    except DomainError as exc:
+        hint = _WEB_APP_ONLY.get(type(exc))
+        message = f"{exc.message} {hint}" if hint else exc.message
+        raise ToolError(f"{exc.code}: {message}") from exc
+    except ToolError:
+        raise
+    except Exception as exc:
+        logger.exception("MCP tool failed")
+        raise ToolError("INTERNAL_ERROR: Something went wrong. Please try again.") from exc
+
+
+async def call_service(fn: Callable[[Client, User], T | Awaitable[T]]) -> T:
+    """Run a service call for the current User in a worker thread, off the event loop.
+
+    Service calls block on the database. When `fn` returns an awaitable (an async
+    service call, such as starting a Generation), it is then awaited on the loop.
+    """
+    user = current_user()
+    client = get_service_client()
+    with domain_errors_as_tool_errors():
+        result = await anyio.to_thread.run_sync(lambda: fn(client, user))
+        if inspect.isawaitable(result):
+            return await result
+        return result

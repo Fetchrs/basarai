@@ -18,7 +18,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from app.core.auth import User
 from app.main import create_app
-from app.mcp_server import tooling
+from app.mcp_server import auth
 from app.mcp_server.auth import AgentAccessToken
 from app.mcp_server.generation_tools import GenerationRuntime
 from app.mcp_server.server import build_mcp_server
@@ -51,7 +51,7 @@ async def running_app(
         generation_runtime=generation_runtime,
     )
     app = create_app(mcp_server=server)
-    with patch.object(tooling, "get_service_client", lambda: db):
+    with patch.object(auth, "get_service_client", lambda: db):
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as http:

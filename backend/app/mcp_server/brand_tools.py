@@ -6,7 +6,7 @@ from uuid import UUID
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-from app.mcp_server.tooling import call_service
+from app.mcp_server.auth import call_service
 from app.models.brand import BrandListItem, BrandResponse
 from app.models.kit import KitResponse, ToneEnum
 from app.services import brand_kits, brands
