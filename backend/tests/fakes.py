@@ -6,18 +6,51 @@ writes return the affected rows, and a unique violation raises postgrest's
 APIError with the constraint name in its message.
 """
 
+import io
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
+from PIL import Image
 from postgrest.exceptions import APIError
 from storage3.exceptions import StorageException
+
+from app.services.providers.base import ProviderResult
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def ago(**delta) -> str:
+    """An ISO timestamp `delta` before now, such as ago(minutes=10)."""
+    return (datetime.now(timezone.utc) - timedelta(**delta)).isoformat()
+
+
+def png(width: int = 64, height: int = 64) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), "red").save(out, format="PNG")
+    return out.getvalue()
+
+
+def provider_returning(image: bytes):
+    """A Provider call that answers with `image`."""
+
+    async def call(_provider, **_kwargs):
+        return ProviderResult(image_bytes=image, request_id="req_123")
+
+    return call
+
+
+def provider_raising(error: Exception):
+    """A Provider call that fails with `error`."""
+
+    async def call(_provider, **_kwargs):
+        raise error
+
+    return call
 
 
 # Columns a real insert returns as NULL when the payload leaves them out.

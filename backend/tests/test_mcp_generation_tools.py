@@ -3,7 +3,6 @@
 import base64
 import io
 import threading
-from datetime import datetime, timedelta, timezone
 
 import anyio
 import pytest
@@ -12,8 +11,8 @@ from PIL import Image
 from app.core.auth import User
 from app.mcp_server.generation_tools import GenerationRuntime
 from app.services import brands, generations
-from app.services.providers.base import ProviderError, ProviderResult
-from tests.fakes import FakeBackground, FakeSupabase
+from app.services.providers.base import ProviderError
+from tests.fakes import FakeBackground, FakeSupabase, ago, png, provider_returning
 from tests.mcp_support import connect_agent
 from tests.test_platform_preset_schema import database_platform_presets
 
@@ -21,21 +20,10 @@ ALICE = User(id="user-alice", email="")
 BOB = User(id="user-bob", email="")
 
 
-def _png(width: int, height: int) -> bytes:
-    out = io.BytesIO()
-    Image.new("RGB", (width, height), "red").save(out, format="PNG")
-    return out.getvalue()
 
 
-def _ago(**delta) -> str:
-    return (datetime.now(timezone.utc) - timedelta(**delta)).isoformat()
 
 
-def _provider_returning(image: bytes):
-    async def call(_provider, **_kwargs):
-        return ProviderResult(image_bytes=image, request_id="req_123")
-
-    return call
 
 
 @pytest.fixture
@@ -52,7 +40,7 @@ def background():
 def runtime(background):
     """Background work waits for the test; get_generation waits briefly."""
     return GenerationRuntime(
-        call_provider=_provider_returning(_png(1080, 1920)),
+        call_provider=provider_returning(png(1080, 1920)),
         run_in_background=background,
         wait_seconds=0.2,
         poll_interval_seconds=0.01,
@@ -201,7 +189,7 @@ async def test_get_generation_returns_as_soon_as_the_generation_finishes(
     db, brand, background
 ):
     patient = GenerationRuntime(
-        call_provider=_provider_returning(_png(1080, 1920)),
+        call_provider=provider_returning(png(1080, 1920)),
         run_in_background=background,
         wait_seconds=30,
         poll_interval_seconds=0.01,
@@ -304,13 +292,13 @@ async def test_a_fourth_generation_in_progress_is_a_tool_error_saying_to_wait(db
 
 @pytest.mark.asyncio
 async def test_list_generations_is_newest_first_and_includes_running_ones(db, brand, runtime):
-    older = db.add_generation(brand["id"], created_at=_ago(minutes=2))
+    older = db.add_generation(brand["id"], created_at=ago(minutes=2))
     running = db.add_generation(
         brand["id"],
         status="pending",
         image_path=None,
         completed_at=None,
-        created_at=_ago(seconds=5),
+        created_at=ago(seconds=5),
     )
 
     async with connect_agent(db, ALICE, runtime) as agent:
@@ -344,7 +332,7 @@ async def test_list_generations_filters_by_provider_and_status(db, brand, runtim
 
 @pytest.mark.asyncio
 async def test_list_generations_pages_with_the_cursor(db, brand, runtime):
-    made = [db.add_generation(brand["id"], created_at=_ago(minutes=n)) for n in range(30)]
+    made = [db.add_generation(brand["id"], created_at=ago(minutes=n)) for n in range(30)]
 
     async with connect_agent(db, ALICE, runtime) as agent:
         first = await agent.call_tool("list_generations", {"brand_id": brand["id"]})

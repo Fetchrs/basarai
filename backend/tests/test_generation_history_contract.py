@@ -11,10 +11,10 @@ os.environ.setdefault("SUPABASE_URL", "http://127.0.0.1:54321")
 os.environ.setdefault("SUPABASE_SECRET_KEY", "test-secret-key")
 
 from fastapi import HTTPException  # noqa: E402
-from storage3.exceptions import StorageException  # noqa: E402
 
 from app.routers import generations  # noqa: E402
 from app.services.brands import OwnedBrand  # noqa: E402
+from tests.fakes import FakeStorageError  # noqa: E402
 from app.routers.generations import (  # noqa: E402
     PROMPT_EXCERPT_LENGTH,
     _build_detail_response,
@@ -189,14 +189,6 @@ def test_build_detail_response_failed_with_missing_image():
     assert detail.download_filename is None
     assert detail.error_code == "RATE_LIMIT"
     assert detail.error_message == "Rate limit exceeded"
-
-
-class FakeStorageError(StorageException):
-    def __init__(self, message: str, status: int = 500, code: str = "StorageError"):
-        super().__init__(message)
-        self.message = message
-        self.status = status
-        self.code = code
 
 
 class FakeStorageBucket:
