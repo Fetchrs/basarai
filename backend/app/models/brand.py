@@ -4,10 +4,17 @@ from typing import Optional
 from pydantic import BaseModel, field_validator
 
 
+BRAND_NAME_MIN_LENGTH = 2
+BRAND_NAME_MAX_LENGTH = 120
+
+
 def _validate_brand_name(v: str) -> str:
     v = v.strip()
-    if len(v) < 2 or len(v) > 120:
-        raise ValueError("Brand name must be between 2 and 120 characters")
+    if len(v) < BRAND_NAME_MIN_LENGTH or len(v) > BRAND_NAME_MAX_LENGTH:
+        raise ValueError(
+            f"Brand name must be between {BRAND_NAME_MIN_LENGTH} and "
+            f"{BRAND_NAME_MAX_LENGTH} characters"
+        )
     return v
 
 

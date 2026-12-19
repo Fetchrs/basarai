@@ -1,7 +1,10 @@
 """The Basar MCP server: Streamable HTTP at `/mcp`, signed in with Clerk OAuth."""
 
+import logging
 from urllib.parse import urlparse
 
+import anyio
+import httpx
 from fastapi import FastAPI
 from mcp.server.auth.provider import TokenVerifier
 from mcp.server.auth.routes import build_resource_metadata_url
@@ -11,8 +14,11 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import AnyHttpUrl
 
 from app.config import settings
-from app.mcp_server import brand_tools, generation_tools
+from app.mcp_server import auth, brand_tools, generation_tools
 from app.mcp_server.generation_tools import GenerationRuntime
+from app.routers.service_adapter import error_response
+
+logger = logging.getLogger(__name__)
 
 
 def build_mcp_server(
@@ -45,15 +51,23 @@ def build_mcp_server(
 
 
 def mount_mcp(app: FastAPI, mcp: FastMCP) -> None:
-    """Serve `/mcp` and its protected resource metadata, outside `/api` (ADR 0001).
+    """Serve `/mcp` and its OAuth metadata, outside `/api` (ADR 0001).
 
-    Only these two paths are routed, so every other path keeps FastAPI's 404
-    and 405. The app's lifespan must run `mcp.session_manager.run()`.
+    Only these paths are routed, so every other path keeps FastAPI's 404 and
+    405. The app's lifespan must run `mcp.session_manager.run()`.
     """
     mcp_app = mcp.streamable_http_app()
     app.add_route(mcp.settings.streamable_http_path, mcp_app, include_in_schema=False)
+    # RFC 9728 puts the metadata under the resource's path; older clients ask at the root.
+    for path in (_metadata_path(), "/.well-known/oauth-protected-resource"):
+        app.add_api_route(
+            path, protected_resource_metadata, methods=["GET"], include_in_schema=False
+        )
     app.add_api_route(
-        _metadata_path(), protected_resource_metadata, methods=["GET"], include_in_schema=False
+        "/.well-known/oauth-authorization-server",
+        authorization_server_metadata,
+        methods=["GET"],
+        include_in_schema=False,
     )
 
 
@@ -68,6 +82,19 @@ async def protected_resource_metadata() -> dict:
         "authorization_servers": [settings.CLERK_ISSUER],
         "bearer_methods_supported": ["header"],
     }
+
+
+async def authorization_server_metadata() -> dict:
+    """Clerk's authorization server metadata, for clients that look for it here."""
+    try:
+        return await anyio.to_thread.run_sync(auth.authorization_server_metadata)
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Clerk authorization server metadata unavailable: %s", exc)
+        raise error_response(
+            502,
+            "AUTHORIZATION_SERVER_UNAVAILABLE",
+            "Could not read Clerk's authorization server metadata. Please try again.",
+        ) from exc
 
 
 def _metadata_path() -> str:

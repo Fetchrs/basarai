@@ -4,24 +4,24 @@ import base64
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Awaitable
 from uuid import UUID
 
 import anyio
 from mcp import types
 from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field
 
-from app.mcp_server.tooling import call_async_service, call_service
+from app.mcp_server.auth import call_service
 from app.models.generation import (
+    PROMPT_MAX_LENGTH,
+    PROMPT_MIN_LENGTH,
     GenerationStatusEnum,
     LogoModeEnum,
     PlatformPresetEnum,
     ProviderEnum,
 )
 from app.services import brands, generations
-from app.services.errors import DomainError, MissingProviderKeyError
 from app.services.postprocess import shrink_to_fit
 from app.services.presets import PLATFORM_PRESETS
 
@@ -46,20 +46,22 @@ class GenerationRuntime:
     poll_interval_seconds: float = 1.0
 
 
-class Option(BaseModel):
+class Choice(BaseModel):
+    """One value generate_image accepts, as `id`, with a label to show people."""
+
     id: str
     label: str
 
 
-class PlatformPresetOption(Option):
+class PlatformPresetChoice(Choice):
     width: int
     height: int
 
 
 class GenerationOptions(BaseModel):
-    providers: list[Option]
-    platform_presets: list[PlatformPresetOption]
-    logo_modes: list[Option]
+    providers: list[Choice]
+    platform_presets: list[PlatformPresetChoice]
+    logo_modes: list[Choice]
 
 
 _PROVIDER_LABELS = {ProviderEnum.openai: "OpenAI", ProviderEnum.gemini: "Gemini"}
@@ -110,66 +112,67 @@ def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
         The watermark and both Logo Modes need a Brand with a Logo.
         """
         return GenerationOptions(
-            providers=[Option(id=p.value, label=_PROVIDER_LABELS[p]) for p in ProviderEnum],
+            providers=[Choice(id=p.value, label=_PROVIDER_LABELS[p]) for p in ProviderEnum],
             platform_presets=[
-                PlatformPresetOption(id=preset_id, label=label, width=width, height=height)
+                PlatformPresetChoice(id=preset_id, label=label, width=width, height=height)
                 for preset_id, (width, height, label) in PLATFORM_PRESETS.items()
             ],
-            logo_modes=[Option(id=m.value, label=_LOGO_MODE_LABELS[m]) for m in LogoModeEnum],
+            logo_modes=[Choice(id=m.value, label=_LOGO_MODE_LABELS[m]) for m in LogoModeEnum],
         )
 
-    @mcp.tool()
+    @mcp.tool(
+        description=(
+            "Start a Generation for one of your Brands and return it at once as pending.\n\n"
+            "The image is made in the background; follow it with get_generation. The "
+            "Brand Kit is applied when it is complete. See list_generation_options for "
+            "the values. The Brand needs an active Provider Key for the Provider, set "
+            f"in the Basar web app. At most {generations.IN_PROGRESS_LIMIT} of your "
+            "Generations can be in progress at once; wait for one to finish before "
+            "starting another."
+        )
+    )
     async def generate_image(
         brand_id: UUID,
-        prompt: Annotated[str, Field(description="What the image shows, 3 to 4000 characters.")],
+        prompt: Annotated[
+            str,
+            Field(
+                description=(
+                    f"What the image shows, {PROMPT_MIN_LENGTH} to {PROMPT_MAX_LENGTH} characters."
+                )
+            ),
+        ],
         provider: ProviderEnum,
         platform_preset: PlatformPresetEnum,
         logo_mode: LogoModeEnum = LogoModeEnum.none,
     ) -> GenerationOut:
-        """Start a Generation for one of your Brands and return it at once as pending.
-
-        The image is made in the background; follow it with get_generation. The
-        Brand Kit is applied when it is complete. See list_generation_options for
-        the values. The Brand needs an active Provider Key for the Provider, set
-        in the Basar web app. At most 3 of your Generations can be in progress at
-        once; wait for one to finish before starting another.
-        """
-
-        async def start(db, user) -> dict:
+        def start(db, user) -> Awaitable[dict]:
             brand = brands.get_owned_brand(db, user, brand_id)
-            try:
-                return await generations.start_generation(
-                    db,
-                    brand,
-                    {
-                        "prompt": prompt,
-                        "provider": provider,
-                        "platform_preset": platform_preset,
-                        "logo_mode": logo_mode,
-                    },
-                    call_provider=runtime.call_provider,
-                    run_in_background=runtime.run_in_background,
-                )
-            except MissingProviderKeyError as exc:
-                raise DomainError(
-                    exc.code,
-                    f"This Brand has no active {provider.value} Provider Key. Provider Keys "
-                    "are managed only in the Basar web app: ask the User to add or "
-                    "activate one on the Brand's Keys page there, then try again.",
-                ) from exc
+            return generations.start_generation(
+                db,
+                brand,
+                {
+                    "prompt": prompt,
+                    "provider": provider,
+                    "platform_preset": platform_preset,
+                    "logo_mode": logo_mode,
+                },
+                call_provider=runtime.call_provider,
+                run_in_background=runtime.run_in_background,
+            )
 
-        return _generation_out(await call_async_service(start))
+        return _generation_out(await call_service(start))
 
-    @mcp.tool()
+    @mcp.tool(
+        description=(
+            "Read one of your Generations: status, prompt, Provider, Platform Preset, "
+            "Logo Mode, image URL, and the reason if it failed.\n\n"
+            "While it is pending or processing, this waits up to about "
+            f"{runtime.wait_seconds:.0f} seconds for it to finish and returns early when "
+            "it does. If it is still running after that, call again. A succeeded "
+            "Generation also comes with a small preview of the image."
+        )
+    )
     async def get_generation(generation_id: UUID) -> Annotated[types.CallToolResult, GenerationOut]:
-        """Read one of your Generations: status, prompt, Provider, Platform Preset,
-        Logo Mode, image URL, and the reason if it failed.
-
-        While it is pending or processing, this waits up to about 45 seconds for
-        it to finish and returns early when it does. If it is still running
-        after that, call again. A succeeded Generation also comes with a small
-        preview of the image.
-        """
         brand = await call_service(
             lambda db, user: generations.owned_brand_of_generation(db, user, generation_id)
         )
@@ -187,20 +190,21 @@ def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
             row = await call_service(read)
         return await _generation_result(row)
 
-    @mcp.tool()
+    @mcp.tool(
+        description=(
+            "List one of your Brands' Generations, newest first, "
+            f"{generations.HISTORY_PAGE_SIZE} per page, including ones still pending or "
+            "processing.\n\n"
+            "Filter by Provider and by status (pending, processing, succeeded or "
+            "failed). Pass the returned next_cursor as cursor for the next page."
+        )
+    )
     async def list_generations(
         brand_id: UUID,
         provider: ProviderEnum | None = None,
         status: GenerationStatusEnum | None = None,
         cursor: str | None = None,
     ) -> GenerationPageOut:
-        """List one of your Brands' Generations, newest first, 24 per page,
-        including ones still pending or processing.
-
-        Filter by Provider and by status (pending, processing, succeeded or
-        failed). Pass the returned next_cursor as cursor for the next page.
-        """
-
         def page(db, user) -> generations.GenerationPage:
             return generations.list_generations(
                 db,
@@ -229,22 +233,7 @@ def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
 
 
 def _generation_out(row: dict) -> GenerationOut:
-    return GenerationOut(
-        id=row["id"],
-        brand_id=row["brand_id"],
-        status=row["status"],
-        prompt=row["prompt"],
-        provider=row["provider"],
-        platform_preset=row["platform_preset"],
-        width=row["width"],
-        height=row["height"],
-        logo_mode=row["logo_mode"],
-        image_url=generations.image_url(row.get("image_path")),
-        error_code=row.get("error_code"),
-        error_message=row.get("error_message"),
-        created_at=row["created_at"],
-        completed_at=row.get("completed_at"),
-    )
+    return GenerationOut.model_validate(generations.with_image_url(row))
 
 
 async def _generation_result(row: dict) -> types.CallToolResult:
@@ -274,11 +263,15 @@ def _status_line(out: GenerationOut) -> str:
 async def _preview(row: dict) -> str | None:
     """A base64 PNG of the image, PREVIEW_LONG_SIDE on its long side, or None if
     the stored image can't be read; the URL still points to it."""
-    try:
-        png = await call_service(
-            lambda db, _user: shrink_to_fit(generations.read_image(db, row), PREVIEW_LONG_SIDE)
-        )
-    except ToolError:
-        logger.warning("generation preview unavailable generation_id=%s", row["id"])
-        return None
-    return base64.b64encode(png).decode()
+
+    def shrink(db, _user) -> bytes | None:
+        try:
+            return shrink_to_fit(generations.read_image(db, row), PREVIEW_LONG_SIDE)
+        except Exception as exc:
+            logger.warning(
+                "generation preview unavailable generation_id=%s error=%s", row["id"], exc
+            )
+            return None
+
+    png = await call_service(shrink)
+    return base64.b64encode(png).decode() if png is not None else None

@@ -61,6 +61,7 @@ def test_create_brand_rejects_case_insensitive_duplicate_for_same_user(db):
         brands.create_brand(db, ALICE, "ACME")
 
     assert exc_info.value.code == "DUPLICATE_BRAND_NAME"
+    assert exc_info.value.message == "You already have a Brand with this name"
 
 
 def test_same_name_is_allowed_for_different_users(db):

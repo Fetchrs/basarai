@@ -1,6 +1,11 @@
 """The `/mcp` endpoint as an Agent sees it, driven by an in-process MCP client."""
 
+from types import SimpleNamespace
+
+import httpx
 import pytest
+
+import app.mcp_server.auth as mcp_auth
 
 from app.core.auth import User
 from tests.fakes import FakeSupabase
@@ -29,9 +34,10 @@ async def test_mcp_without_token_is_401_pointing_at_resource_metadata(db):
 
 
 @pytest.mark.asyncio
-async def test_protected_resource_metadata_names_clerk_as_authorization_server(db):
+@pytest.mark.parametrize("path", [PRM_PATH, "/.well-known/oauth-protected-resource"])
+async def test_protected_resource_metadata_names_clerk_as_authorization_server(db, path):
     async with running_app(db) as http:
-        response = await http.get(PRM_PATH)
+        response = await http.get(path)
 
     assert response.status_code == 200
     metadata = response.json()
@@ -39,6 +45,62 @@ async def test_protected_resource_metadata_names_clerk_as_authorization_server(d
     # Exactly Clerk's issuer, so strict clients match it against Clerk's own metadata.
     assert metadata["authorization_servers"] == ["https://clerk.example.com"]
     assert metadata["bearer_methods_supported"] == ["header"]
+
+
+# Older MCP clients look for authorization server metadata on the resource's own host.
+
+CLERK_AS_METADATA_URL = "https://clerk.example.com/.well-known/oauth-authorization-server"
+CLERK_AS_METADATA = {
+    "issuer": "https://clerk.example.com",
+    "authorization_endpoint": "https://clerk.example.com/oauth/authorize",
+    "token_endpoint": "https://clerk.example.com/oauth/token",
+    "registration_endpoint": "https://clerk.example.com/oauth/register",
+    "jwks_uri": "https://clerk.example.com/.well-known/jwks.json",
+    "code_challenge_methods_supported": ["S256"],
+}
+
+
+@pytest.fixture
+def clerk(monkeypatch):
+    """Serves Clerk's authorization server metadata from `clerk.reply`; counts the fetches."""
+    state = SimpleNamespace(reply=httpx.Response(200, json=CLERK_AS_METADATA), requests=[])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        state.requests.append(request)
+        if isinstance(state.reply, Exception):
+            raise state.reply
+        return state.reply
+
+    monkeypatch.setattr(mcp_auth, "_clerk_http", httpx.Client(transport=httpx.MockTransport(handle)))
+    monkeypatch.setattr(mcp_auth, "_authorization_server_metadata", None)
+    return state
+
+
+@pytest.mark.asyncio
+async def test_authorization_server_metadata_is_clerks_fetched_once(db, clerk):
+    async with running_app(db) as http:
+        first = await http.get("/.well-known/oauth-authorization-server")
+        second = await http.get("/.well-known/oauth-authorization-server")
+
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json() == CLERK_AS_METADATA
+    assert [str(r.url) for r in clerk.requests] == [CLERK_AS_METADATA_URL]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [httpx.ConnectError("down"), httpx.Response(500, text="oops"), httpx.Response(200, text="<html>")],
+    ids=["unreachable", "server-error", "not-json"],
+)
+async def test_authorization_server_metadata_is_502_when_clerk_fails(db, clerk, failure):
+    clerk.reply = failure
+
+    async with running_app(db) as http:
+        response = await http.get("/.well-known/oauth-authorization-server")
+
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "AUTHORIZATION_SERVER_UNAVAILABLE"
 
 
 @pytest.mark.asyncio

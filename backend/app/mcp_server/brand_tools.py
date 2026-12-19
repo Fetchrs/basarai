@@ -6,9 +6,22 @@ from uuid import UUID
 from mcp.server.fastmcp import FastMCP
 from pydantic import Field
 
-from app.mcp_server.tooling import call_service
-from app.models.brand import BrandListItem, BrandResponse
-from app.models.kit import KitResponse, ToneEnum
+from app.mcp_server.auth import call_service
+from app.models.brand import (
+    BRAND_NAME_MAX_LENGTH,
+    BRAND_NAME_MIN_LENGTH,
+    BrandListItem,
+    BrandResponse,
+)
+from app.models.kit import (
+    AUDIENCE_MAX_LENGTH,
+    AUDIENCE_MIN_LENGTH,
+    AVOID_WORDS_MAX_LENGTH,
+    MAX_COLORS,
+    TAGLINE_MAX_LENGTH,
+    KitResponse,
+    ToneEnum,
+)
 from app.services import brand_kits, brands
 
 
@@ -30,10 +43,14 @@ def register(mcp: FastMCP) -> None:
         """Read one of your Brands: name, Logo URL and Brand Kit status."""
         return await call_service(lambda db, user: brands.get_brand(db, user, brand_id))
 
-    @mcp.tool()
+    @mcp.tool(
+        description=(
+            "Create a Brand you own. The name is trimmed, must be "
+            f"{BRAND_NAME_MIN_LENGTH} to {BRAND_NAME_MAX_LENGTH} characters, and must "
+            "differ from your other Brands' names (ignoring case)."
+        )
+    )
     async def create_brand(name: str) -> BrandResponse:
-        """Create a Brand you own. The name is trimmed, must be 2 to 120 characters,
-        and must differ from your other Brands' names (ignoring case)."""
         return await call_service(lambda db, user: brands.create_brand(db, user, name))
 
     @mcp.tool()
@@ -55,14 +72,21 @@ def register(mcp: FastMCP) -> None:
     @mcp.tool()
     async def update_brand_kit(
         brand_id: UUID,
-        tagline: Annotated[str | None, Field(description="Up to 160 characters.")] = None,
+        tagline: Annotated[
+            str | None, Field(description=f"Up to {TAGLINE_MAX_LENGTH} characters.")
+        ] = None,
         tone: Annotated[str | None, Field(description=f"One of: {_TONES}.")] = None,
-        audience: Annotated[str | None, Field(description="2 to 500 characters.")] = None,
+        audience: Annotated[
+            str | None,
+            Field(description=f"{AUDIENCE_MIN_LENGTH} to {AUDIENCE_MAX_LENGTH} characters."),
+        ] = None,
         colors: Annotated[
-            list[str] | None, Field(description="Up to 3 hex colors, such as #FF6600.")
+            list[str] | None,
+            Field(description=f"Up to {MAX_COLORS} hex colors, such as #FF6600."),
         ] = None,
         avoid_words: Annotated[
-            str | None, Field(description="Words to avoid, up to 500 characters.")
+            str | None,
+            Field(description=f"Words to avoid, up to {AVOID_WORDS_MAX_LENGTH} characters."),
         ] = None,
     ) -> KitResponse:
         """Replace one of your Brands' Brand Kit answers, then return the Brand Kit

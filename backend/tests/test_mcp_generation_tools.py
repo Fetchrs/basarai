@@ -2,7 +2,7 @@
 
 import base64
 import io
-from datetime import datetime, timedelta, timezone
+import threading
 
 import anyio
 import pytest
@@ -11,8 +11,8 @@ from PIL import Image
 from app.core.auth import User
 from app.mcp_server.generation_tools import GenerationRuntime
 from app.services import brands, generations
-from app.services.providers.base import ProviderError, ProviderResult
-from tests.fakes import FakeBackground, FakeSupabase
+from app.services.providers.base import ProviderError
+from tests.fakes import FakeBackground, FakeSupabase, ago, png, provider_returning
 from tests.mcp_support import connect_agent
 from tests.test_platform_preset_schema import database_platform_presets
 
@@ -20,21 +20,10 @@ ALICE = User(id="user-alice", email="")
 BOB = User(id="user-bob", email="")
 
 
-def _png(width: int, height: int) -> bytes:
-    out = io.BytesIO()
-    Image.new("RGB", (width, height), "red").save(out, format="PNG")
-    return out.getvalue()
 
 
-def _ago(**delta) -> str:
-    return (datetime.now(timezone.utc) - timedelta(**delta)).isoformat()
 
 
-def _provider_returning(image: bytes):
-    async def call(_provider, **_kwargs):
-        return ProviderResult(image_bytes=image, request_id="req_123")
-
-    return call
 
 
 @pytest.fixture
@@ -51,7 +40,7 @@ def background():
 def runtime(background):
     """Background work waits for the test; get_generation waits briefly."""
     return GenerationRuntime(
-        call_provider=_provider_returning(_png(1080, 1920)),
+        call_provider=provider_returning(png(1080, 1920)),
         run_in_background=background,
         wait_seconds=0.2,
         poll_interval_seconds=0.01,
@@ -91,6 +80,19 @@ async def test_generation_options_offer_only_platform_presets_the_database_accep
 
 
 @pytest.mark.asyncio
+async def test_tool_descriptions_state_the_limits_in_force(db, monkeypatch):
+    monkeypatch.setattr(generations, "IN_PROGRESS_LIMIT", 5)
+    monkeypatch.setattr(generations, "HISTORY_PAGE_SIZE", 30)
+
+    async with connect_agent(db, ALICE, GenerationRuntime(wait_seconds=20)) as agent:
+        tools = {tool.name: tool.description for tool in (await agent.list_tools()).tools}
+
+    assert "At most 5 of your Generations" in tools["generate_image"]
+    assert "waits up to about 20 seconds" in tools["get_generation"]
+    assert "30 per page" in tools["list_generations"]
+
+
+@pytest.mark.asyncio
 async def test_generate_image_returns_a_pending_generation_the_web_history_shows(
     db, brand, runtime
 ):
@@ -105,6 +107,18 @@ async def test_generate_image_returns_a_pending_generation_the_web_history_shows
     history = generations.list_generations(db, owned)
     assert [row["id"] for row in history.rows] == [started["id"]]
     assert history.rows[0]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_generate_image_never_blocks_the_event_loop_on_the_database(db, brand, runtime):
+    db.calling_threads.clear()
+
+    async with connect_agent(db, ALICE, runtime) as agent:
+        result = await agent.call_tool("generate_image", _generate_args(brand))
+
+    assert not result.isError
+    assert db.calling_threads
+    assert threading.get_ident() not in db.calling_threads
 
 
 @pytest.mark.asyncio
@@ -133,6 +147,23 @@ async def test_succeeded_generation_returns_its_url_and_a_small_preview(
     assert preview.size == (288, 512)
 
 
+@pytest.mark.asyncio
+async def test_succeeded_generation_whose_image_cannot_be_read_still_returns_its_url(
+    db, brand, runtime, caplog
+):
+    done = db.add_generation(brand["id"])
+    del db.objects[done["image_path"]]
+
+    async with connect_agent(db, ALICE, runtime) as agent:
+        result = await agent.call_tool("get_generation", {"generation_id": done["id"]})
+
+    assert not result.isError
+    assert result.structuredContent["image_url"].endswith(f"/generations/{done['id']}.png")
+    assert [block.type for block in result.content] == ["text"]
+    assert "preview unavailable" in caplog.text
+    assert not [r for r in caplog.records if r.exc_info]
+
+
 # Following a running Generation
 
 
@@ -158,7 +189,7 @@ async def test_get_generation_returns_as_soon_as_the_generation_finishes(
     db, brand, background
 ):
     patient = GenerationRuntime(
-        call_provider=_provider_returning(_png(1080, 1920)),
+        call_provider=provider_returning(png(1080, 1920)),
         run_in_background=background,
         wait_seconds=30,
         poll_interval_seconds=0.01,
@@ -219,9 +250,11 @@ async def test_missing_provider_key_is_a_tool_error_pointing_to_the_web_app(db, 
         result = await agent.call_tool("generate_image", _generate_args(brand, provider="gemini"))
 
     assert result.isError
-    assert "NO_ACTIVE_KEY" in result.content[0].text
-    assert "gemini" in result.content[0].text
-    assert "Basar web app" in result.content[0].text
+    assert result.content[0].text.endswith(
+        "NO_ACTIVE_KEY: This Brand has no active gemini Provider Key. Add or activate one on "
+        "the Brand's Keys page. Provider Keys are managed only in the Basar web app: ask the "
+        "User to do it there, then try again."
+    )
     assert db.rows("generations") == []
 
 
@@ -233,7 +266,11 @@ async def test_watermark_without_a_logo_is_a_tool_error(db, brand, runtime):
         )
 
     assert result.isError
-    assert "LOGO_REQUIRED" in result.content[0].text
+    assert result.content[0].text.endswith(
+        "LOGO_REQUIRED: This Logo Mode stamps the Brand's Logo, and the Brand has no Logo. "
+        "Upload one on the Brand's Settings page. Logos can be uploaded only in the Basar web "
+        "app: ask the User to do it there, or use the none or prompt Logo Mode."
+    )
     assert db.rows("generations") == []
 
 
@@ -255,13 +292,13 @@ async def test_a_fourth_generation_in_progress_is_a_tool_error_saying_to_wait(db
 
 @pytest.mark.asyncio
 async def test_list_generations_is_newest_first_and_includes_running_ones(db, brand, runtime):
-    older = db.add_generation(brand["id"], created_at=_ago(minutes=2))
+    older = db.add_generation(brand["id"], created_at=ago(minutes=2))
     running = db.add_generation(
         brand["id"],
         status="pending",
         image_path=None,
         completed_at=None,
-        created_at=_ago(seconds=5),
+        created_at=ago(seconds=5),
     )
 
     async with connect_agent(db, ALICE, runtime) as agent:
@@ -295,7 +332,7 @@ async def test_list_generations_filters_by_provider_and_status(db, brand, runtim
 
 @pytest.mark.asyncio
 async def test_list_generations_pages_with_the_cursor(db, brand, runtime):
-    made = [db.add_generation(brand["id"], created_at=_ago(minutes=n)) for n in range(30)]
+    made = [db.add_generation(brand["id"], created_at=ago(minutes=n)) for n in range(30)]
 
     async with connect_agent(db, ALICE, runtime) as agent:
         first = await agent.call_tool("list_generations", {"brand_id": brand["id"]})

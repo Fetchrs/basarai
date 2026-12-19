@@ -1,4 +1,3 @@
-import logging
 from datetime import datetime
 from uuid import UUID
 
@@ -12,6 +11,7 @@ from app.models.generation import (
     GenerationHistoryItem,
     GenerationHistoryPage,
     GenerationResponse,
+    GenerationStatusEnum,
 )
 from app.routers.service_adapter import (
     domain_errors_as_http,
@@ -20,8 +20,6 @@ from app.routers.service_adapter import (
 from app.services import generations as generation_service
 from app.services.generations import HISTORY_PAGE_SIZE
 from app.services.presets import build_download_filename
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/brands/{brand_id}", tags=["generations"])
 
@@ -49,23 +47,9 @@ def _derive_download_filename(image_url: str | None, row: dict, brand_name: str)
 
 
 def _build_response(row: dict, brand_name: str) -> GenerationResponse:
-    image_url = _build_public_image_url(row.get("image_path"))
-    return GenerationResponse(
-        id=row["id"],
-        prompt=row["prompt"],
-        provider=row["provider"],
-        model=row["model"],
-        platform_preset=row["platform_preset"],
-        width=row["width"],
-        height=row["height"],
-        logo_mode=row["logo_mode"],
-        status=row["status"],
-        image_url=image_url,
-        download_filename=_derive_download_filename(image_url, row, brand_name),
-        error_code=row.get("error_code"),
-        error_message=row.get("error_message"),
-        created_at=row["created_at"],
-        completed_at=row.get("completed_at"),
+    shown = generation_service.with_image_url(row)
+    return GenerationResponse.model_validate(
+        {**shown, "download_filename": _derive_download_filename(shown["image_url"], row, brand_name)}
     )
 
 
@@ -82,44 +66,20 @@ def _build_prompt_excerpt(prompt: str) -> str:
 
 
 def _build_history_item(row: dict) -> GenerationHistoryItem:
-    image_url = _build_public_image_url(row.get("image_path"))
-    error_message = row.get("error_message") if row.get("status") == "failed" else None
-    return GenerationHistoryItem(
-        id=row["id"],
-        prompt_excerpt=_build_prompt_excerpt(row["prompt"]),
-        provider=row["provider"],
-        model=row["model"],
-        platform_preset=row["platform_preset"],
-        width=row["width"],
-        height=row["height"],
-        logo_mode=row["logo_mode"],
-        status=row["status"],
-        image_url=image_url,
-        error_message=error_message,
-        created_at=row["created_at"],
-        completed_at=row.get("completed_at"),
+    failed = row.get("status") == GenerationStatusEnum.failed.value
+    return GenerationHistoryItem.model_validate(
+        {
+            **generation_service.with_image_url(row),
+            "prompt_excerpt": _build_prompt_excerpt(row["prompt"]),
+            "error_message": row.get("error_message") if failed else None,
+        }
     )
 
 
 def _build_detail_response(row: dict, brand_name: str) -> GenerationDetailResponse:
-    image_url = _build_public_image_url(row.get("image_path"))
-    return GenerationDetailResponse(
-        id=row["id"],
-        prompt=row["prompt"],
-        provider=row["provider"],
-        model=row["model"],
-        platform_preset=row["platform_preset"],
-        width=row["width"],
-        height=row["height"],
-        logo_mode=row["logo_mode"],
-        status=row["status"],
-        provider_request_id=row.get("provider_request_id"),
-        image_url=image_url,
-        download_filename=_derive_download_filename(image_url, row, brand_name),
-        error_code=row.get("error_code"),
-        error_message=row.get("error_message"),
-        created_at=row["created_at"],
-        completed_at=row.get("completed_at"),
+    shown = generation_service.with_image_url(row)
+    return GenerationDetailResponse.model_validate(
+        {**shown, "download_filename": _derive_download_filename(shown["image_url"], row, brand_name)}
     )
 
 
@@ -132,7 +92,7 @@ async def generate_image(
     brand = _get_brand_or_404(brand_id, current_user)
     with domain_errors_as_http():
         row = await generation_service.start_generation(get_service_client(), brand, body)
-    return _build_response(row, brand["name"])
+    return _build_response(row, brand.name)
 
 
 @router.get("/generations", response_model=GenerationHistoryPage)
@@ -164,7 +124,7 @@ async def get_generation_detail(
     brand = _get_brand_or_404(brand_id, current_user)
     with domain_errors_as_http():
         row = generation_service.get_generation(get_service_client(), brand, generation_id)
-    return _build_detail_response(row, brand["name"])
+    return _build_detail_response(row, brand.name)
 
 
 @router.delete("/generations/{generation_id}", status_code=204)

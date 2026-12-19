@@ -6,18 +6,51 @@ writes return the affected rows, and a unique violation raises postgrest's
 APIError with the constraint name in its message.
 """
 
+import io
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
+from PIL import Image
 from postgrest.exceptions import APIError
 from storage3.exceptions import StorageException
+
+from app.services.providers.base import ProviderResult
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def ago(**delta) -> str:
+    """An ISO timestamp `delta` before now, such as ago(minutes=10)."""
+    return (datetime.now(timezone.utc) - timedelta(**delta)).isoformat()
+
+
+def png(width: int = 64, height: int = 64) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), "red").save(out, format="PNG")
+    return out.getvalue()
+
+
+def provider_returning(image: bytes):
+    """A Provider call that answers with `image`."""
+
+    async def call(_provider, **_kwargs):
+        return ProviderResult(image_bytes=image, request_id="req_123")
+
+    return call
+
+
+def provider_raising(error: Exception):
+    """A Provider call that fails with `error`."""
+
+    async def call(_provider, **_kwargs):
+        raise error
+
+    return call
 
 
 # Columns a real insert returns as NULL when the payload leaves them out.
@@ -71,15 +104,18 @@ class _Bucket:
         self.store = store
 
     def upload(self, path, data, _options=None):
+        self.store.note_call()
         self.store.objects[path] = data
         return SimpleNamespace(path=path)
 
     def download(self, path):
+        self.store.note_call()
         if path not in self.store.objects:
             raise FakeStorageError("Object not found", status=404, code="NotFound")
         return self.store.objects[path]
 
     def remove(self, paths):
+        self.store.note_call()
         if self.store.storage_error is not None:
             raise self.store.storage_error
         removed = [p for p in paths if p in self.store.objects]
@@ -280,6 +316,11 @@ class FakeSupabase:
         self.storage = _Storage(self)
         self._owner_locks: dict[str, threading.Lock] = {}
         self._owner_locks_guard = threading.Lock()
+        # Threads that made database or storage calls; the event loop's must never be one.
+        self.calling_threads: set[int] = set()
+
+    def note_call(self) -> None:
+        self.calling_threads.add(threading.get_ident())
 
     def owner_lock(self, owner_user_id: str) -> threading.Lock:
         """Stands in for the database's per-owner advisory lock."""
@@ -290,9 +331,11 @@ class FakeSupabase:
         return self.tables.setdefault(table, [])
 
     def table(self, name: str) -> _Query:
+        self.note_call()
         return _Query(self, name)
 
     def rpc(self, fn: str, params: dict) -> _Rpc:
+        self.note_call()
         return _Rpc(self, fn, params)
 
     def check_unique(self, table: str, row: dict, ignore: dict | None = None) -> None:

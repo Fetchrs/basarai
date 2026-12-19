@@ -6,6 +6,8 @@ class Settings(BaseSettings):
     SUPABASE_SECRET_KEY: str
     CLERK_ISSUER: str
     CLERK_AUTHORIZED_PARTIES: str
+    # Clerk Backend API key; verifies opaque (`oat_...`) Agent tokens. Required in the container.
+    CLERK_SECRET_KEY: str = ""
     STORAGE_BUCKET: str = "brand-assets"
     ADMIN_EMAILS: str = ""
     # Public URL of the MCP endpoint. Agents' OAuth tokens must name it as their audience.

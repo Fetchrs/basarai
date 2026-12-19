@@ -3,19 +3,12 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { Loader2, TriangleAlert } from 'lucide-react'
-import type { GenerationHistoryItem, GenerationStatus } from '@/types'
+import type { GenerationHistoryItem } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
 import { PLATFORM_PRESETS } from '@/lib/presets'
-import { Badge, type BadgeProps } from '@/components/ui/badge'
-import { isGenerationFinal } from '@/lib/generation-poll'
+import { Badge } from '@/components/ui/badge'
+import { isGenerationFinal, STATUS_BADGE_VARIANT } from '@/lib/generation-poll'
 import { DeleteGenerationDialog } from './delete-generation-dialog'
-
-export const STATUS_BADGE_VARIANT: Record<GenerationStatus, BadgeProps['variant']> = {
-  pending: 'warning',
-  processing: 'warning',
-  succeeded: 'success',
-  failed: 'danger',
-}
 
 interface HistoryCardProps {
   item: GenerationHistoryItem
