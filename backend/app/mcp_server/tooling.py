@@ -10,7 +10,7 @@ A tool body is one `call_service` with a function of (client, user):
 
 import logging
 from contextlib import contextmanager
-from typing import Callable, Iterator, TypeVar
+from typing import Awaitable, Callable, Iterator, TypeVar
 
 import anyio
 from mcp.server.auth.middleware.auth_context import get_access_token
@@ -56,3 +56,11 @@ async def call_service(fn: Callable[[Client, User], T]) -> T:
     client = get_service_client()
     with domain_errors_as_tool_errors():
         return await anyio.to_thread.run_sync(lambda: fn(client, user))
+
+
+async def call_async_service(fn: Callable[[Client, User], Awaitable[T]]) -> T:
+    """Await an async service call for the current User, such as starting a Generation."""
+    user = current_user()
+    client = get_service_client()
+    with domain_errors_as_tool_errors():
+        return await fn(client, user)

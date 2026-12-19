@@ -23,10 +23,13 @@ from storage3.exceptions import StorageException
 from supabase import Client
 
 from app.config import settings
+from app.core.auth import User
 from app.core.vault import read_secret
 from app.models.generation import GenerateRequest, LogoModeEnum, ProviderEnum
 from app.services.error_mapping import classify_provider_error
+from app.services import brands
 from app.services.errors import (
+    BrandNotFoundError,
     GenerationLimitReachedError,
     GenerationNotFoundError,
     InvalidInputError,
@@ -336,6 +339,42 @@ def get_generation(client: Client, brand: dict, generation_id: UUID | str) -> di
         brand["id"], generation_id, row.get("status"),
     )
     return row
+
+
+def owned_brand_of_generation(client: Client, user: User, generation_id: UUID | str) -> dict:
+    """The Brand a Generation belongs to, when `user` owns it.
+
+    For callers that know only the Generation id. A Generation of another
+    User's Brand reads as GenerationNotFoundError, like a missing one.
+    """
+    result = (
+        client.table("generations")
+        .select("brand_id")
+        .eq("id", str(generation_id))
+        .maybe_single()
+        .execute()
+    )
+    if result is None or result.data is None:
+        raise GenerationNotFoundError()
+    try:
+        return brands.get_owned_brand(client, user, result.data["brand_id"])
+    except BrandNotFoundError:
+        raise GenerationNotFoundError() from None
+
+
+def image_url(image_path: str | None) -> str | None:
+    """The public URL of a stored Generation image."""
+    if not image_path:
+        return None
+    return (
+        f"{settings.SUPABASE_URL}/storage/v1/object/public/"
+        f"{settings.STORAGE_BUCKET}/{image_path}"
+    )
+
+
+def read_image(client: Client, row: dict) -> bytes:
+    """The stored PNG of a succeeded Generation."""
+    return client.storage.from_(settings.STORAGE_BUCKET).download(row["image_path"])
 
 
 def fail_stuck_generations(client: Client, brand: dict) -> None:

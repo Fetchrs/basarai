@@ -109,7 +109,7 @@ async def test_another_users_brand_reads_as_not_found(db):
 
 
 @pytest.mark.asyncio
-async def test_tool_list_is_the_brand_tools(db):
+async def test_tool_list_is_the_v1_tool_set(db):
     async with connect_agent(db, ALICE) as agent:
         tools = await agent.list_tools()
 
@@ -120,6 +120,11 @@ async def test_tool_list_is_the_brand_tools(db):
         "rename_brand",
         "get_brand_kit",
         "update_brand_kit",
+        "list_generation_options",
+        "generate_image",
+        "get_generation",
+        "list_generations",
+        "delete_generation",
     }
 
 

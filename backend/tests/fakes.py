@@ -6,6 +6,7 @@ writes return the affected rows, and a unique violation raises postgrest's
 APIError with the constraint name in its message.
 """
 
+import re
 import threading
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -30,6 +31,17 @@ _NULLABLE_COLUMNS = {
 def _earlier(left: str, right: str) -> bool:
     """Compare timestamps the way Postgres would, not as strings."""
     return datetime.fromisoformat(left) < datetime.fromisoformat(right)
+
+
+def _same_instant(left: str, right: str) -> bool:
+    return datetime.fromisoformat(left) == datetime.fromisoformat(right)
+
+
+# The one `or_` filter the services use: the history keyset after a cursor.
+_AFTER_CURSOR = re.compile(
+    r"^created_at\.lt\.(?P<created_at>[^,]+),"
+    r"and\(created_at\.eq\.(?P=created_at),id\.lt\.(?P<id>[^)]+)\)$"
+)
 
 
 class FakeBackground:
@@ -127,6 +139,17 @@ class _Query:
 
     def lt(self, key, value):
         self.filters.append(lambda row: _earlier(row.get(key), value))
+        return self
+
+    def or_(self, filters):
+        match = _AFTER_CURSOR.match(filters)
+        if match is None:
+            raise NotImplementedError(filters)
+        created_at, row_id = match["created_at"], match["id"]
+        self.filters.append(
+            lambda row: _earlier(row["created_at"], created_at)
+            or (_same_instant(row["created_at"], created_at) and row["id"] < row_id)
+        )
         return self
 
     def order(self, key, desc=False):

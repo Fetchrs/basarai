@@ -4,7 +4,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 
-from app.config import settings
 from app.core.auth import User, get_current_user
 from app.core.supabase import get_service_client
 from app.models.generation import (
@@ -73,13 +72,7 @@ def _build_response(row: dict, brand_name: str) -> GenerationResponse:
 PROMPT_EXCERPT_LENGTH = 120
 
 
-def _build_public_image_url(image_path: str | None) -> str | None:
-    if not image_path:
-        return None
-    return (
-        f"{settings.SUPABASE_URL}/storage/v1/object/public/"
-        f"{settings.STORAGE_BUCKET}/{image_path}"
-    )
+_build_public_image_url = generation_service.image_url
 
 
 def _build_prompt_excerpt(prompt: str) -> str:
