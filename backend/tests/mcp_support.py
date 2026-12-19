@@ -2,8 +2,10 @@
 
 `running_app` builds a fresh FastAPI app whose MCP token check is a fake that
 maps bearer tokens to Users, points the tools at a FakeSupabase, and runs the
-app's lifespan. `agent_session` opens an initialized MCP client session on it.
-`connect_agent` does both for the common case of one signed-in User.
+app's lifespan. A GenerationRuntime swaps in a test Provider, background runner
+and get_generation wait. `agent_session` opens an initialized MCP client
+session on it. `connect_agent` does both for the common case of one signed-in
+User.
 """
 
 from contextlib import asynccontextmanager
@@ -18,6 +20,7 @@ from app.core.auth import User
 from app.main import create_app
 from app.mcp_server import tooling
 from app.mcp_server.auth import AgentAccessToken
+from app.mcp_server.generation_tools import GenerationRuntime
 from app.mcp_server.server import build_mcp_server
 from tests.fakes import FakeSupabase
 
@@ -39,9 +42,14 @@ class FakeTokenVerifier:
 
 @asynccontextmanager
 async def running_app(
-    db: FakeSupabase, users_by_token: dict[str, User] | None = None
+    db: FakeSupabase,
+    users_by_token: dict[str, User] | None = None,
+    generation_runtime: GenerationRuntime | None = None,
 ) -> AsyncIterator[httpx.AsyncClient]:
-    server = build_mcp_server(token_verifier=FakeTokenVerifier(users_by_token or {}))
+    server = build_mcp_server(
+        token_verifier=FakeTokenVerifier(users_by_token or {}),
+        generation_runtime=generation_runtime,
+    )
     app = create_app(mcp_server=server)
     with patch.object(tooling, "get_service_client", lambda: db):
         async with app.router.lifespan_context(app):
@@ -60,7 +68,9 @@ async def agent_session(http: httpx.AsyncClient, token: str) -> AsyncIterator[Cl
 
 
 @asynccontextmanager
-async def connect_agent(db: FakeSupabase, user: User) -> AsyncIterator[ClientSession]:
-    async with running_app(db, {"agent-token": user}) as http:
+async def connect_agent(
+    db: FakeSupabase, user: User, generation_runtime: GenerationRuntime | None = None
+) -> AsyncIterator[ClientSession]:
+    async with running_app(db, {"agent-token": user}, generation_runtime) as http:
         async with agent_session(http, "agent-token") as session:
             yield session

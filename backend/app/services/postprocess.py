@@ -23,3 +23,12 @@ def resize_to_preset(
     out = io.BytesIO()
     image.save(out, format="PNG")
     return out.getvalue()
+
+
+def shrink_to_fit(image_bytes: bytes, long_side: int) -> bytes:
+    """A PNG copy no longer than `long_side` on either side, keeping the shape."""
+    image = Image.open(io.BytesIO(image_bytes))
+    image.thumbnail((long_side, long_side), Image.Resampling.LANCZOS)
+    out = io.BytesIO()
+    image.save(out, format="PNG", optimize=True)
+    return out.getvalue()

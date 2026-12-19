@@ -11,14 +11,18 @@ from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import AnyHttpUrl
 
 from app.config import settings
-from app.mcp_server import brand_tools
+from app.mcp_server import brand_tools, generation_tools
+from app.mcp_server.generation_tools import GenerationRuntime
 
 
-def build_mcp_server(token_verifier: TokenVerifier) -> FastMCP:
+def build_mcp_server(
+    token_verifier: TokenVerifier, generation_runtime: GenerationRuntime | None = None
+) -> FastMCP:
     """A fresh server. Its session manager runs once, so each app needs its own.
 
-    Each tool module has a `register(mcp)` that defines its tools; add new
-    modules to the loop below.
+    Each tool module has a `register(mcp, ...)` that defines its tools. The
+    Generation tools take a GenerationRuntime; tests pass one with a fake
+    Provider and a short wait.
     """
     mcp = FastMCP(
         "Basar",
@@ -35,8 +39,8 @@ def build_mcp_server(token_verifier: TokenVerifier) -> FastMCP:
         # every call needs a bearer token, so the localhost-only Host check is off.
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
-    for tools in (brand_tools,):
-        tools.register(mcp)
+    brand_tools.register(mcp)
+    generation_tools.register(mcp, generation_runtime or GenerationRuntime())
     return mcp
 
 
