@@ -1,9 +1,11 @@
 """Which bearer tokens `/mcp` accepts: Clerk OAuth access tokens issued for this
 MCP server, and nothing else."""
 
+import json
 import time
 from types import SimpleNamespace
 
+import httpx
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -152,3 +154,118 @@ async def test_jwks_outage_is_an_error_not_a_rejected_token(monkeypatch):
 
     with pytest.raises(PyJWKClientConnectionError):
         await verify("any-token")
+
+
+# Opaque Clerk OAuth tokens (`oat_...`), checked with Clerk's Backend API.
+
+CLERK_VERIFY_URL = "https://api.clerk.com/oauth_applications/access_tokens/verify"
+OPAQUE_TOKEN = "oat_opaque123"
+
+
+def clerk_verify_response(**overrides) -> dict:
+    """Shaped like Clerk's POST /oauth_applications/access_tokens/verify response."""
+    body = {
+        "object": "clerk_idp_oauth_access_token",
+        "id": "oat_id_123",
+        "client_id": "agent-client-id",
+        "subject": CLERK_SUB,
+        "scopes": ["profile", "email"],
+        "revoked": False,
+        "revocation_reason": None,
+        "expired": False,
+        "expiration": int(time.time() + 3600) * 1000,
+        "aud": [RESOURCE],
+        "created_at": int(time.time()) * 1000,
+        "updated_at": int(time.time()) * 1000,
+    }
+    for key, value in overrides.items():
+        if value is _MISSING:
+            body.pop(key, None)
+        else:
+            body[key] = value
+    return body
+
+
+@pytest.fixture
+def clerk_api(monkeypatch):
+    """Answers Clerk's verify endpoint from `clerk_api.reply`; records what was sent."""
+    monkeypatch.setattr(settings, "CLERK_SECRET_KEY", "sk_test_backend")
+    state = SimpleNamespace(reply=httpx.Response(200, json=clerk_verify_response()), requests=[])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        state.requests.append(request)
+        if isinstance(state.reply, Exception):
+            raise state.reply
+        return state.reply
+
+    monkeypatch.setattr(mcp_auth, "_clerk_http", httpx.Client(transport=httpx.MockTransport(handle)))
+    return state
+
+
+@pytest.mark.asyncio
+async def test_opaque_token_is_verified_with_clerk_and_maps_to_the_users_profile(
+    clerk_api, profiles
+):
+    access = await verify(OPAQUE_TOKEN)
+
+    assert access is not None
+    assert access.user.id == PROFILE_ID
+    assert access.client_id == "agent-client-id"
+    assert access.scopes == ["profile", "email"]
+    assert access.resource == RESOURCE
+    assert profiles == [CLERK_SUB]
+    [sent] = clerk_api.requests
+    assert str(sent.url) == CLERK_VERIFY_URL
+    assert sent.headers["Authorization"] == "Bearer sk_test_backend"
+    assert json.loads(sent.content) == {"access_token": OPAQUE_TOKEN}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"revoked": True},
+        {"expired": True},
+        {"aud": ["https://other.example.com/mcp"]},
+        {"aud": _MISSING},
+        {"subject": _MISSING},
+        {"subject": "  "},
+    ],
+    ids=["revoked", "expired", "wrong-audience", "no-audience", "no-subject", "blank-subject"],
+)
+async def test_opaque_token_clerk_does_not_vouch_for_is_rejected(clerk_api, profiles, overrides):
+    clerk_api.reply = httpx.Response(200, json=clerk_verify_response(**overrides))
+
+    assert await verify(OPAQUE_TOKEN) is None
+    assert profiles == []
+
+
+@pytest.mark.asyncio
+async def test_opaque_token_unknown_to_clerk_is_rejected(clerk_api, profiles):
+    clerk_api.reply = httpx.Response(
+        404, json={"errors": [{"code": "resource_not_found", "message": "not found"}]}
+    )
+
+    assert await verify(OPAQUE_TOKEN) is None
+    assert profiles == []
+
+
+@pytest.mark.asyncio
+async def test_opaque_token_is_rejected_without_a_clerk_secret_key(clerk_api, monkeypatch):
+    monkeypatch.setattr(settings, "CLERK_SECRET_KEY", "")
+
+    assert await verify(OPAQUE_TOKEN) is None
+    assert clerk_api.requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [httpx.ConnectError("down"), httpx.Response(503, json={"errors": []})],
+    ids=["unreachable", "server-error"],
+)
+async def test_clerk_outage_is_an_error_not_a_rejected_token(clerk_api, failure):
+    clerk_api.reply = failure
+
+    with pytest.raises(httpx.HTTPError):
+        await verify(OPAQUE_TOKEN)

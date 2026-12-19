@@ -1,7 +1,9 @@
 """Agent sign-in: Clerk OAuth access tokens mapped to the web app's User.
 
-Only OAuth access tokens issued for this MCP server are accepted. They are told
-apart from web session tokens by their `typ` header and their audience. Their
+Only OAuth access tokens issued for this MCP server are accepted, in either of
+the formats Clerk can issue. A JWT is verified locally and told apart from web
+session tokens by its `typ` header; an opaque `oat_...` token is checked with
+Clerk's Backend API. Both must name MCP_RESOURCE_URL as their audience. Their
 `azp` is the Agent's client id, so the web rule on authorized parties does not
 apply here, and that rule is left untouched.
 """
@@ -9,17 +11,22 @@ apply here, and that rule is left untouched.
 import logging
 
 import anyio
-import jwt
-from jwt import PyJWKClientConnectionError, PyJWKClientError, PyJWTError
+import httpx
+from jwt import PyJWKClientConnectionError, PyJWKClientError, PyJWTError, get_unverified_header
 from mcp.server.auth.provider import AccessToken
 
 from app.config import settings
-from app.core.auth import User, _jwks_client, resolve_profile
+from app.core.auth import User, decode_clerk_jwt, resolve_profile
 
 logger = logging.getLogger(__name__)
 
 # RFC 9068 access token types; Clerk session tokens are typ "JWT".
 _ACCESS_TOKEN_TYPES = {"at+jwt", "application/at+jwt"}
+_OPAQUE_TOKEN_PREFIX = "oat_"
+_CLERK_VERIFY_URL = "https://api.clerk.com/oauth_applications/access_tokens/verify"
+
+# Calls to Clerk run in worker threads; 30 s covers a slow Clerk without hanging an Agent.
+_clerk_http = httpx.Client(timeout=30.0)
 
 
 class AgentAccessToken(AccessToken):
@@ -30,52 +37,107 @@ class AgentAccessToken(AccessToken):
 
 class ClerkOAuthTokenVerifier:
     async def verify_token(self, token: str) -> AgentAccessToken | None:
-        # JWKS fetch and profile lookup are blocking calls.
+        # JWKS fetch, the Clerk API call and the profile lookup are blocking calls.
         return await anyio.to_thread.run_sync(_verify, token)
 
 
 def _verify(token: str) -> AgentAccessToken | None:
+    if token.startswith(_OPAQUE_TOKEN_PREFIX):
+        return _verify_opaque(token)
+    return _verify_jwt(token)
+
+
+def _verify_jwt(token: str) -> AgentAccessToken | None:
     try:
-        signing_key = _jwks_client.get_signing_key_from_jwt(token)
-        typ = jwt.get_unverified_header(token).get("typ")
+        claims = decode_clerk_jwt(
+            token,
+            audience=settings.MCP_RESOURCE_URL,
+            require=["exp", "iat", "iss", "sub", "aud"],
+        )
+        typ = get_unverified_header(token).get("typ")
         if not isinstance(typ, str) or typ.lower() not in _ACCESS_TOKEN_TYPES:
             return _reject("not an OAuth access token")
-        claims = jwt.decode(
-            token,
-            signing_key.key,
-            algorithms=["RS256"],
-            issuer=settings.CLERK_ISSUER,
-            audience=settings.MCP_RESOURCE_URL,
-            leeway=5,
-            options={"require": ["exp", "iat", "iss", "sub", "aud"]},
-        )
     except PyJWKClientConnectionError:
         # A JWKS outage is a server error, not a reason to send the Agent back to sign in.
         raise
     except (PyJWKClientError, PyJWTError) as exc:
         return _reject(type(exc).__name__)
 
-    sub = claims.get("sub")
-    if not isinstance(sub, str) or not sub.strip():
-        return _reject("missing sub")
-
-    return AgentAccessToken(
-        token=token,
-        client_id=str(claims.get("client_id") or claims.get("azp") or ""),
-        scopes=_scopes(claims),
+    return _access_token(
+        token,
+        subject=claims.get("sub"),
+        client_id=claims.get("client_id") or claims.get("azp"),
+        scopes=_jwt_scopes(claims),
         expires_at=claims["exp"],
-        resource=settings.MCP_RESOURCE_URL,
-        subject=sub,
-        user=User(id=resolve_profile(sub), email=""),
     )
 
 
-def _scopes(claims: dict) -> list[str]:
+def _verify_opaque(token: str) -> AgentAccessToken | None:
+    """Ask Clerk about an opaque token. It reports revocation at once, unlike a JWT.
+
+    Clerk unreachable or failing is raised as a server error, like a JWKS outage.
+    """
+    if not settings.CLERK_SECRET_KEY:
+        return _reject("opaque token, but CLERK_SECRET_KEY is not set")
+    response = _clerk_http.post(
+        _CLERK_VERIFY_URL,
+        headers={"Authorization": f"Bearer {settings.CLERK_SECRET_KEY}"},
+        json={"access_token": token},
+    )
+    if response.status_code >= 500:
+        response.raise_for_status()
+    if response.status_code != 200:
+        return _reject(f"Clerk answered {response.status_code}")
+
+    found = response.json()
+    if found.get("revoked") or found.get("expired"):
+        return _reject("revoked or expired")
+    if settings.MCP_RESOURCE_URL not in _as_list(found.get("aud")):
+        return _reject("wrong audience")
+    scopes = found.get("scopes")
+    return _access_token(
+        token,
+        subject=found.get("subject"),
+        client_id=found.get("client_id"),
+        scopes=[str(s) for s in scopes] if isinstance(scopes, list) else [],
+        # Clerk checks expiry on every call, above.
+        expires_at=None,
+    )
+
+
+def _access_token(
+    token: str,
+    *,
+    subject: object,
+    client_id: object,
+    scopes: list[str],
+    expires_at: int | None,
+) -> AgentAccessToken | None:
+    if not isinstance(subject, str) or not subject.strip():
+        return _reject("missing subject")
+    return AgentAccessToken(
+        token=token,
+        client_id=str(client_id or ""),
+        scopes=scopes,
+        expires_at=expires_at,
+        resource=settings.MCP_RESOURCE_URL,
+        subject=subject,
+        user=User(id=resolve_profile(subject), email=""),
+    )
+
+
+def _jwt_scopes(claims: dict) -> list[str]:
     scp = claims.get("scp")
     if isinstance(scp, list):
         return [str(s) for s in scp]
     scope = claims.get("scope")
     return scope.split() if isinstance(scope, str) else []
+
+
+def _as_list(value: object) -> list:
+    if isinstance(value, list):
+        return value
+    return [value] if value is not None else []
 
 
 def _reject(reason: str) -> None:
