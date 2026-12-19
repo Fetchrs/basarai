@@ -1,0 +1,260 @@
+"""In-memory stand-ins for the Supabase client, for service-layer tests.
+
+Only the query-builder calls the services use are implemented. Behaviour follows
+supabase-py 2.x: `maybe_single().execute()` returns None when no row matches,
+writes return the affected rows, and a unique violation raises postgrest's
+APIError with the constraint name in its message.
+"""
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from uuid import uuid4
+
+from postgrest.exceptions import APIError
+from storage3.exceptions import StorageException
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class FakeStorageError(StorageException):
+    def __init__(self, message: str, status: int = 500, code: str = "StorageError"):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+        self.code = code
+
+
+class _Bucket:
+    def __init__(self, store: "FakeSupabase"):
+        self.store = store
+
+    def upload(self, path, data, _options=None):
+        self.store.objects[path] = data
+        return SimpleNamespace(path=path)
+
+    def download(self, path):
+        if path not in self.store.objects:
+            raise FakeStorageError("Object not found", status=404, code="NotFound")
+        return self.store.objects[path]
+
+    def remove(self, paths):
+        if self.store.storage_error is not None:
+            raise self.store.storage_error
+        removed = [p for p in paths if p in self.store.objects]
+        for path in removed:
+            del self.store.objects[path]
+        return [{"name": p} for p in removed]
+
+
+class _Storage:
+    def __init__(self, store: "FakeSupabase"):
+        self.store = store
+
+    def from_(self, _bucket):
+        return _Bucket(self.store)
+
+
+class _Query:
+    def __init__(self, store: "FakeSupabase", table: str):
+        self.store = store
+        self.table = table
+        self.op = "select"
+        self.payload = None
+        self.on_conflict = None
+        self.filters = []
+        self.orders = []
+        self.limit_n = None
+        self.single_mode = None
+
+    def select(self, _columns="*"):
+        self.op = "select"
+        return self
+
+    def insert(self, payload):
+        self.op, self.payload = "insert", payload
+        return self
+
+    def update(self, payload):
+        self.op, self.payload = "update", payload
+        return self
+
+    def upsert(self, payload, on_conflict=None):
+        self.op, self.payload, self.on_conflict = "upsert", payload, on_conflict
+        return self
+
+    def delete(self):
+        self.op = "delete"
+        return self
+
+    def eq(self, key, value):
+        self.filters.append(lambda row: row.get(key) == value)
+        return self
+
+    def in_(self, key, values):
+        allowed = list(values)
+        self.filters.append(lambda row: row.get(key) in allowed)
+        return self
+
+    def order(self, key, desc=False):
+        self.orders.append((key, desc))
+        return self
+
+    def limit(self, n):
+        self.limit_n = n
+        return self
+
+    def maybe_single(self):
+        self.single_mode = "maybe"
+        return self
+
+    def single(self):
+        self.single_mode = "single"
+        return self
+
+    def _matching(self):
+        return [r for r in self.store.rows(self.table) if all(f(r) for f in self.filters)]
+
+    def execute(self):
+        rows = getattr(self, f"_{self.op}")()
+        if self.single_mode == "maybe":
+            return SimpleNamespace(data=rows[0]) if rows else None
+        if self.single_mode == "single":
+            if len(rows) != 1:
+                raise APIError({"message": "JSON object requested, multiple (or no) rows returned", "code": "PGRST116"})
+            return SimpleNamespace(data=rows[0])
+        return SimpleNamespace(data=rows)
+
+    def _select(self):
+        rows = [dict(r) for r in self._matching()]
+        for key, desc in reversed(self.orders):
+            rows.sort(key=lambda r: r.get(key), reverse=desc)
+        return rows[: self.limit_n] if self.limit_n is not None else rows
+
+    def _insert(self):
+        row = {"id": str(uuid4()), "created_at": _now(), "updated_at": _now(), **self.payload}
+        self.store.check_unique(self.table, row)
+        self.store.rows(self.table).append(row)
+        return [dict(row)]
+
+    def _update(self):
+        updated = []
+        for row in self._matching():
+            candidate = {**row, **self.payload, "updated_at": _now()}
+            self.store.check_unique(self.table, candidate, ignore=row)
+            row.update(candidate)
+            updated.append(dict(row))
+        return updated
+
+    def _upsert(self):
+        existing = [
+            r for r in self.store.rows(self.table)
+            if r.get(self.on_conflict) == self.payload.get(self.on_conflict)
+        ]
+        if existing:
+            existing[0].update({**self.payload, "updated_at": _now()})
+            return [dict(existing[0])]
+        return self._insert()
+
+    def _delete(self):
+        doomed = self._matching()
+        self.store.tables[self.table] = [r for r in self.store.rows(self.table) if r not in doomed]
+        return [dict(r) for r in doomed]
+
+
+class _Rpc:
+    def __init__(self, store: "FakeSupabase", fn: str, params: dict):
+        self.store, self.fn, self.params = store, fn, params
+
+    def execute(self):
+        if self.fn == "read_vault_secret":
+            return SimpleNamespace(data=self.store.secrets.get(self.params["secret_id"]))
+        raise NotImplementedError(self.fn)
+
+
+class FakeSupabase:
+    def __init__(self):
+        self.tables: dict[str, list[dict]] = {}
+        self.objects: dict[str, bytes] = {}
+        self.secrets: dict[str, str] = {}
+        self.storage_error: Exception | None = None
+        self.storage = _Storage(self)
+
+    def rows(self, table: str) -> list[dict]:
+        return self.tables.setdefault(table, [])
+
+    def table(self, name: str) -> _Query:
+        return _Query(self, name)
+
+    def rpc(self, fn: str, params: dict) -> _Rpc:
+        return _Rpc(self, fn, params)
+
+    def check_unique(self, table: str, row: dict, ignore: dict | None = None) -> None:
+        if table != "brands":
+            return
+        for other in self.rows(table):
+            if other is ignore:
+                continue
+            if (
+                other["owner_user_id"] == row["owner_user_id"]
+                and other["name"].lower() == row["name"].lower()
+            ):
+                raise APIError({
+                    "message": 'duplicate key value violates unique constraint "uq_brands_owner_name_ci"',
+                    "code": "23505",
+                })
+
+    # Seeding helpers
+
+    def add_brand(self, owner_user_id: str, name: str = "Acme", logo_path: str | None = None) -> dict:
+        row = {
+            "id": str(uuid4()),
+            "owner_user_id": owner_user_id,
+            "name": name,
+            "logo_path": logo_path,
+            "created_at": _now(),
+            "updated_at": _now(),
+        }
+        self.rows("brands").append(row)
+        return dict(row)
+
+    def add_generation(self, brand_id: str, **overrides) -> dict:
+        gen_id = overrides.pop("id", str(uuid4()))
+        row = {
+            "id": gen_id,
+            "brand_id": brand_id,
+            "prompt": "A cosy café at dawn",
+            "provider": "openai",
+            "model": "gpt-image-2",
+            "platform_preset": "instagram_post",
+            "width": 1080,
+            "height": 1080,
+            "logo_mode": "none",
+            "status": "succeeded",
+            "image_path": f"brands/{brand_id}/generations/{gen_id}.png",
+            "provider_request_id": None,
+            "error_code": None,
+            "error_message": None,
+            "created_at": _now(),
+            "completed_at": _now(),
+            **overrides,
+        }
+        self.rows("generations").append(row)
+        if row["image_path"]:
+            self.objects[row["image_path"]] = b"png-bytes"
+        return dict(row)
+
+    def add_active_key(self, brand_id: str, provider: str, secret: str = "sk-test") -> dict:
+        secret_id = str(uuid4())
+        self.secrets[secret_id] = secret
+        row = {
+            "id": str(uuid4()),
+            "brand_id": brand_id,
+            "provider": provider,
+            "is_active": True,
+            "vault_secret_id": secret_id,
+            "last_used_at": None,
+        }
+        self.rows("provider_keys").append(row)
+        return dict(row)

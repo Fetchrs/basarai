@@ -1,0 +1,92 @@
+"""Typed domain errors raised by the service layer.
+
+Service functions raise these instead of HTTP errors. Each adapter (the web
+routes today, the MCP tools later) maps them to its own error shape. Every error
+carries a stable `code` and a message a User or Agent can act on.
+"""
+
+from typing import TypeVar
+
+from pydantic import BaseModel
+from pydantic import ValidationError as PydanticValidationError
+
+
+class DomainError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class NotFoundError(DomainError):
+    """The thing is missing, or belongs to another User; the two look the same."""
+
+
+class BrandNotFoundError(NotFoundError):
+    def __init__(self):
+        super().__init__("BRAND_NOT_FOUND", "Brand not found")
+
+
+class GenerationNotFoundError(NotFoundError):
+    def __init__(self):
+        super().__init__("GENERATION_NOT_FOUND", "Generation not found")
+
+
+class InvalidInputError(DomainError):
+    def __init__(self, message: str, code: str = "VALIDATION_ERROR"):
+        super().__init__(code, message)
+
+
+class ConflictError(DomainError):
+    pass
+
+
+class LogoRequiredError(DomainError):
+    def __init__(self):
+        super().__init__(
+            "LOGO_REQUIRED",
+            "This logo mode requires an uploaded brand logo. Please upload a logo on the Settings page.",
+        )
+
+
+class MissingProviderKeyError(DomainError):
+    def __init__(self, provider: str):
+        super().__init__(
+            "NO_ACTIVE_KEY",
+            f"No active {provider} key for this brand. Add or activate a key on the Keys page.",
+        )
+
+
+class ProviderFailedError(DomainError):
+    """The Provider refused, timed out or returned nothing; `code` says which."""
+
+
+class StorageFailedError(DomainError):
+    """Stored data could not be changed; the caller may retry."""
+
+
+class UnexpectedError(DomainError):
+    def __init__(self):
+        super().__init__("INTERNAL_ERROR", "Something went wrong. Please try again.")
+
+
+ModelT = TypeVar("ModelT", bound=BaseModel)
+
+
+def parse_input(model: type[ModelT], value: ModelT | dict) -> ModelT:
+    """Validate raw input against `model`, raising InvalidInputError on the first problem."""
+    if isinstance(value, model):
+        return value
+    try:
+        return model.model_validate(value)
+    except PydanticValidationError as exc:
+        raise InvalidInputError(_first_message(exc)) from exc
+
+
+def _first_message(exc: PydanticValidationError) -> str:
+    error = exc.errors()[0]
+    original = (error.get("ctx") or {}).get("error")
+    if isinstance(original, ValueError):
+        return str(original)
+    field = ".".join(str(part) for part in error.get("loc", ()))
+    return f"{field}: {error['msg']}" if field else error["msg"]
