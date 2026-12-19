@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -340,18 +341,21 @@ async def _get_detail_with_fake_client(monkeypatch, fake_client):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("non_terminal_status", ["pending", "processing"])
-async def test_get_generation_detail_non_terminal_returns_404(monkeypatch, non_terminal_status):
-    # Regression for the detail-endpoint 500: a non-terminal row must 404 rather
-    # than reach GenerationDetailResponse (whose status enum only allows
-    # succeeded/failed) and raise a Pydantic ValidationError -> unhandled 500.
-    fake_client = FakeSupabaseClient(_sample_row(status=non_terminal_status, image_path=None))
+@pytest.mark.parametrize("running_status", ["pending", "processing"])
+async def test_get_generation_detail_returns_running_generation(monkeypatch, running_status):
+    fake_client = FakeSupabaseClient(_sample_row(
+        status=running_status,
+        image_path=None,
+        provider_request_id=None,
+        created_at=datetime.now(timezone.utc).isoformat(),
+        completed_at=None,
+    ))
 
-    with pytest.raises(HTTPException) as exc_info:
-        await _get_detail_with_fake_client(monkeypatch, fake_client)
+    detail = await _get_detail_with_fake_client(monkeypatch, fake_client)
 
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.detail["error"]["code"] == "GENERATION_NOT_FOUND"
+    assert detail.status == running_status
+    assert detail.image_url is None
+    assert detail.download_filename is None
 
 
 @pytest.mark.asyncio

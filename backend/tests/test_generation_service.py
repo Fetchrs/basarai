@@ -1,4 +1,6 @@
+import asyncio
 import io
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -13,11 +15,10 @@ from app.services.errors import (
     InvalidInputError,
     LogoRequiredError,
     MissingProviderKeyError,
-    ProviderFailedError,
     StorageFailedError,
 )
 from app.services.providers.base import ProviderError, ProviderResult
-from tests.fakes import FakeStorageError, FakeSupabase
+from tests.fakes import FakeBackground, FakeStorageError, FakeSupabase
 
 ALICE = User(id="user-alice", email="alice@example.com")
 BOB = User(id="user-bob", email="bob@example.com")
@@ -27,6 +28,10 @@ def _png(width: int = 64, height: int = 64) -> bytes:
     out = io.BytesIO()
     Image.new("RGB", (width, height), "red").save(out, format="PNG")
     return out.getvalue()
+
+
+def _now_iso(**ago) -> str:
+    return (datetime.now(timezone.utc) - timedelta(**ago)).isoformat()
 
 
 def _request(**overrides) -> GenerateRequest:
@@ -101,6 +106,34 @@ def test_list_generations_is_newest_first_and_filterable(db, brand):
     assert [r["id"] for r in only_gemini.rows] == [gemini["id"]]
 
 
+def test_list_generations_includes_running_generations(db, brand):
+    pending = db.add_generation(brand["id"], status="pending", image_path=None, completed_at=None)
+    processing = db.add_generation(
+        brand["id"], status="processing", image_path=None, completed_at=None
+    )
+
+    listed = generations.list_generations(db, brand)
+
+    assert {r["id"] for r in listed.rows} == {pending["id"], processing["id"]}
+    assert generations.get_generation(db, brand, processing["id"])["status"] == "processing"
+
+
+@pytest.mark.parametrize("status", ["pending", "processing", "succeeded", "failed"])
+def test_list_generations_filters_by_any_status(db, brand, status):
+    for each in ("pending", "processing", "succeeded", "failed"):
+        finished = each in ("succeeded", "failed")
+        db.add_generation(
+            brand["id"],
+            status=each,
+            image_path=None,
+            completed_at=_now_iso() if finished else None,
+        )
+
+    listed = generations.list_generations(db, brand, status=status)
+
+    assert [r["status"] for r in listed.rows] == [status]
+
+
 def test_list_generations_pages_after_a_full_page(db, brand):
     for day in range(1, generations.HISTORY_PAGE_SIZE + 2):
         db.add_generation(brand["id"], created_at=f"2026-01-{day:02d}T00:00:00+00:00")
@@ -172,29 +205,59 @@ def _provider_raising(error: Exception):
 
 
 @pytest.mark.asyncio
-async def test_start_generation_stores_image_and_succeeds(db, brand):
+async def test_generation_is_pending_until_background_work_stores_the_image(db, brand):
     db.add_active_key(brand["id"], "openai")
+    background = FakeBackground()
 
-    row = await generations.start_generation(
-        db, brand, _request(), call_provider=_provider_returning(_png())
+    started = await generations.start_generation(
+        db, brand, _request(), call_provider=_provider_returning(_png()), run_in_background=background
     )
 
+    assert started["status"] == "pending"
+    assert generations.get_generation(db, brand, started["id"])["status"] == "pending"
+
+    await background.run_all()
+
+    row = generations.get_generation(db, brand, started["id"])
     assert row["status"] == "succeeded"
     assert row["provider_request_id"] == "req_123"
+    assert row["completed_at"] is not None
     stored = Image.open(io.BytesIO(db.objects[row["image_path"]]))
     assert stored.size == (1080, 1080)
 
 
 @pytest.mark.asyncio
+async def test_generation_is_processing_while_the_provider_works(db, brand):
+    db.add_active_key(brand["id"], "openai")
+    background = FakeBackground()
+    seen = []
+
+    async def provider(_provider, **_kwargs):
+        [row] = db.rows("generations")
+        seen.append(row["status"])
+        return ProviderResult(image_bytes=_png(), request_id="req_123")
+
+    await generations.start_generation(
+        db, brand, _request(), call_provider=provider, run_in_background=background
+    )
+    await background.run_all()
+
+    assert seen == ["processing"]
+
+
+@pytest.mark.asyncio
 async def test_start_generation_accepts_raw_input(db, brand):
     db.add_active_key(brand["id"], "openai")
+    background = FakeBackground()
 
     row = await generations.start_generation(
         db,
         brand,
         {"prompt": "A cosy café", "provider": "openai", "platform_preset": "instagram_post"},
         call_provider=_provider_returning(_png()),
+        run_in_background=background,
     )
+    await background.run_all()
 
     assert row["logo_mode"] == "none"
 
@@ -230,18 +293,115 @@ async def test_missing_provider_key_is_reported_before_anything_is_stored(db, br
 
 
 @pytest.mark.asyncio
-async def test_provider_failure_marks_generation_failed(db, brand):
+async def test_provider_failure_marks_generation_failed_with_its_reason(db, brand):
     db.add_active_key(brand["id"], "openai")
+    background = FakeBackground()
     refused = ProviderError("CONTENT_POLICY", "The provider refused this prompt.")
 
-    with pytest.raises(ProviderFailedError) as exc_info:
-        await generations.start_generation(
-            db, brand, _request(), call_provider=_provider_raising(refused)
-        )
+    started = await generations.start_generation(
+        db, brand, _request(), call_provider=_provider_raising(refused), run_in_background=background
+    )
+    await background.run_all()
 
-    assert (exc_info.value.code, exc_info.value.message) == (
+    row = generations.get_generation(db, brand, started["id"])
+    assert (row["status"], row["error_code"], row["error_message"]) == (
+        "failed",
         "CONTENT_POLICY",
         "The provider refused this prompt.",
     )
-    [row] = db.rows("generations")
-    assert (row["status"], row["error_code"]) == ("failed", "CONTENT_POLICY")
+    assert row["image_path"] is None
+    assert row["completed_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_provider_timeout_marks_generation_failed(db, brand, monkeypatch):
+    db.add_active_key(brand["id"], "openai")
+    background = FakeBackground()
+
+    async def never_answers(**_kwargs):
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(generations, "openai_generate", never_answers)
+    monkeypatch.setattr(generations, "PROVIDER_TIMEOUT_SECONDS", 0.01)
+
+    started = await generations.start_generation(db, brand, _request(), run_in_background=background)
+    await background.run_all()
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert (row["status"], row["error_code"]) == ("failed", "TIMEOUT")
+
+
+@pytest.mark.asyncio
+async def test_unexpected_failure_after_the_provider_marks_generation_failed(db, brand):
+    db.add_active_key(brand["id"], "openai")
+    background = FakeBackground()
+
+    started = await generations.start_generation(
+        db, brand, _request(), call_provider=_provider_returning(b"not an image"),
+        run_in_background=background,
+    )
+    await background.run_all()
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert (row["status"], row["error_code"]) == ("failed", "INTERNAL_ERROR")
+
+
+# Stuck Generations: background work dies with the process, so old in-progress rows end.
+
+
+def _in_progress(db, brand, status="processing", **ago):
+    return db.add_generation(
+        brand["id"], status=status, image_path=None, completed_at=None, created_at=_now_iso(**ago)
+    )
+
+
+@pytest.mark.parametrize("status", ["pending", "processing"])
+def test_generation_in_progress_past_the_provider_timeout_reads_as_failed(db, brand, status):
+    stuck = _in_progress(db, brand, status, minutes=10)
+
+    row = generations.get_generation(db, brand, stuck["id"])
+
+    assert (row["status"], row["error_code"]) == ("failed", "INTERRUPTED")
+    assert row["error_message"]
+    assert row["completed_at"] is not None
+
+
+def test_generation_in_progress_within_the_provider_timeout_stays_in_progress(db, brand):
+    running = _in_progress(db, brand, seconds=30)
+
+    assert generations.get_generation(db, brand, running["id"])["status"] == "processing"
+
+
+def test_history_reports_stuck_generations_as_failed(db, brand):
+    stuck = _in_progress(db, brand, minutes=10)
+    running = _in_progress(db, brand, seconds=30)
+
+    failed = generations.list_generations(db, brand, status="failed")
+    in_progress = generations.list_generations(db, brand, status="processing")
+
+    assert [r["id"] for r in failed.rows] == [stuck["id"]]
+    assert [r["id"] for r in in_progress.rows] == [running["id"]]
+
+
+@pytest.mark.asyncio
+async def test_background_work_finishing_after_its_generation_was_reported_stuck_changes_nothing(
+    db, brand
+):
+    db.add_active_key(brand["id"], "openai")
+    background = FakeBackground()
+
+    async def slow_provider(_provider, **_kwargs):
+        # The process "stalled" here: the row is now old enough to read as stuck.
+        [row] = db.rows("generations")
+        row["created_at"] = _now_iso(minutes=10)
+        generations.get_generation(db, brand, row["id"])
+        return ProviderResult(image_bytes=_png(), request_id="req_late")
+
+    started = await generations.start_generation(
+        db, brand, _request(), call_provider=slow_provider, run_in_background=background
+    )
+    await background.run_all()
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert (row["status"], row["error_code"]) == ("failed", "INTERRUPTED")
+    assert not any("generations" in path for path in db.objects)

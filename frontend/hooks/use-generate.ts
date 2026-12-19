@@ -1,8 +1,9 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { apiRequest, ApiError } from '@/lib/api'
-import type { GenerateRequest, GenerationResponse } from '@/types'
+import { waitForGeneration } from '@/lib/generation-poll'
+import type { GenerateRequest, GenerationDetail, GenerationResponse } from '@/types'
 
 export type GenerateState =
   | { status: 'idle' }
@@ -16,26 +17,50 @@ interface UseGenerateResult {
   reset: () => void
 }
 
+const FALLBACK_MESSAGE = 'Something went wrong. Please try again.'
+
 export function useGenerate(brandId: string): UseGenerateResult {
   const [state, setState] = useState<GenerateState>({ status: 'idle' })
+  // Bumped on every new start, reset and unmount, so a stale poll stops and stays quiet.
+  const runRef = useRef(0)
+
+  useEffect(() => () => {
+    runRef.current += 1
+  }, [])
 
   async function generate(body: GenerateRequest) {
+    const run = ++runRef.current
+    const isCancelled = () => runRef.current !== run
     setState({ status: 'submitting' })
     try {
-      const result = await apiRequest<GenerationResponse>(
+      const started = await apiRequest<GenerationResponse>(
         `/brands/${brandId}/generate`,
         { method: 'POST', body: JSON.stringify(body) },
       )
-      setState({ status: 'success', result })
+      const finished = await waitForGeneration(
+        () => apiRequest<GenerationDetail>(`/brands/${brandId}/generations/${started.id}`),
+        { isCancelled },
+      )
+      if (finished === null) return
+      if (finished.status === 'failed') {
+        setState({
+          status: 'error',
+          code: finished.error_code ?? 'UNKNOWN',
+          message: finished.error_message ?? FALLBACK_MESSAGE,
+        })
+      } else {
+        setState({ status: 'success', result: finished })
+      }
     } catch (err) {
+      if (isCancelled()) return
       const code = err instanceof ApiError ? err.code : 'UNKNOWN'
-      const message =
-        err instanceof Error ? err.message : 'Something went wrong. Please try again.'
+      const message = err instanceof Error ? err.message : FALLBACK_MESSAGE
       setState({ status: 'error', code, message })
     }
   }
 
   function reset() {
+    runRef.current += 1
     setState({ status: 'idle' })
   }
 

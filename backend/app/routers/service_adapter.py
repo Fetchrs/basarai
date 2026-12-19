@@ -15,9 +15,7 @@ from app.services.errors import (
     LogoRequiredError,
     MissingProviderKeyError,
     NotFoundError,
-    ProviderFailedError,
     StorageFailedError,
-    UnexpectedError,
 )
 
 _HTTP_STATUS: dict[type[DomainError], int] = {
@@ -26,9 +24,7 @@ _HTTP_STATUS: dict[type[DomainError], int] = {
     LogoRequiredError: 400,
     MissingProviderKeyError: 400,
     ConflictError: 409,
-    ProviderFailedError: 502,
     StorageFailedError: 502,
-    UnexpectedError: 500,
 }
 
 

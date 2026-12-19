@@ -2,12 +2,20 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { TriangleAlert } from 'lucide-react'
-import type { GenerationHistoryItem } from '@/types'
+import { Loader2, TriangleAlert } from 'lucide-react'
+import type { GenerationHistoryItem, GenerationStatus } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
 import { PLATFORM_PRESETS } from '@/lib/presets'
-import { Badge } from '@/components/ui/badge'
+import { Badge, type BadgeProps } from '@/components/ui/badge'
+import { isGenerationFinal } from '@/lib/generation-poll'
 import { DeleteGenerationDialog } from './delete-generation-dialog'
+
+export const STATUS_BADGE_VARIANT: Record<GenerationStatus, BadgeProps['variant']> = {
+  pending: 'warning',
+  processing: 'warning',
+  succeeded: 'success',
+  failed: 'danger',
+}
 
 interface HistoryCardProps {
   item: GenerationHistoryItem
@@ -25,6 +33,7 @@ export function HistoryCard({ item, brandId, search, onDelete }: HistoryCardProp
   const [imageUnavailable, setImageUnavailable] = useState(false)
   const showImage = Boolean(item.image_url) && !imageUnavailable
   const failed = item.status === 'failed'
+  const inProgress = !isGenerationFinal(item.status)
 
   async function handleConfirmDelete() {
     setDeleting(true)
@@ -56,6 +65,11 @@ export function HistoryCard({ item, brandId, search, onDelete }: HistoryCardProp
                 className="h-full w-full object-cover"
                 onError={() => setImageUnavailable(true)}
               />
+            ) : inProgress ? (
+              <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-center">
+                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                <span className="text-[12px] text-muted-foreground">In progress</span>
+              </div>
             ) : (
               <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-center">
                 <TriangleAlert className="h-5 w-5 text-muted-foreground" />
@@ -77,7 +91,7 @@ export function HistoryCard({ item, brandId, search, onDelete }: HistoryCardProp
                 </Badge>
               )}
               <Badge
-                variant={item.status === 'succeeded' ? 'success' : 'danger'}
+                variant={STATUS_BADGE_VARIANT[item.status]}
                 className="normal-case tracking-normal"
               >
                 {item.status}

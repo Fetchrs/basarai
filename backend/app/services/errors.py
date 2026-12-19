@@ -57,17 +57,8 @@ class MissingProviderKeyError(DomainError):
         )
 
 
-class ProviderFailedError(DomainError):
-    """The Provider refused, timed out or returned nothing; `code` says which."""
-
-
 class StorageFailedError(DomainError):
     """Stored data could not be changed; the caller may retry."""
-
-
-class UnexpectedError(DomainError):
-    def __init__(self):
-        super().__init__("INTERNAL_ERROR", "Something went wrong. Please try again.")
 
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
