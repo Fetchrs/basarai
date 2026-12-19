@@ -27,10 +27,15 @@ def _make_item(**overrides):
     return GenerationHistoryItem(**base)
 
 
-@pytest.mark.parametrize("invalid_status", ["pending", "processing"])
-def test_history_item_rejects_non_terminal_status(invalid_status):
+@pytest.mark.parametrize("running_status", ["pending", "processing"])
+def test_history_item_accepts_running_status(running_status):
+    item = _make_item(status=running_status, image_url=None, completed_at=None)
+    assert item.status == running_status
+
+
+def test_history_item_rejects_unknown_status():
     with pytest.raises(ValueError):
-        _make_item(status=invalid_status)
+        _make_item(status="exploded")
 
 
 def test_history_item_failed_exposes_error_message():
@@ -49,7 +54,7 @@ def test_history_page_rejects_any_size_other_than_24(bad_size):
         GenerationHistoryPage(items=[], next_cursor=None, page_size=bad_size)
 
 
-def test_history_detail_rejects_non_terminal_status():
+def test_history_detail_rejects_unknown_status():
     with pytest.raises(ValueError):
         GenerationDetailResponse(
             id="abc",
@@ -60,7 +65,7 @@ def test_history_detail_rejects_non_terminal_status():
             width=1080,
             height=1080,
             logo_mode="none",
-            status="pending",
+            status="exploded",
             provider_request_id=None,
             image_url=None,
             download_filename=None,

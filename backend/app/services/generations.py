@@ -1,5 +1,8 @@
 """Generations: start one, read and page through history, delete one.
 
+Starting a Generation stores it as `pending` and returns; a background task makes
+the image and moves the row through `processing` to `succeeded` or `failed`.
+
 Each function takes a Brand row from `brands.get_owned_brand`; a Generation that
 belongs to another Brand reads as GenerationNotFoundError. Rows are returned as
 stored; adapters shape them for their callers.
@@ -10,9 +13,10 @@ import base64
 import json
 import logging
 from binascii import Error as BinasciiError
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from typing import Any
 from uuid import UUID, uuid4
 
 from storage3.exceptions import StorageException
@@ -27,9 +31,7 @@ from app.services.errors import (
     InvalidInputError,
     LogoRequiredError,
     MissingProviderKeyError,
-    ProviderFailedError,
     StorageFailedError,
-    UnexpectedError,
     parse_input,
 )
 from app.services.postprocess import resize_to_preset
@@ -43,9 +45,14 @@ from app.services.watermark import apply_watermark
 logger = logging.getLogger(__name__)
 
 HISTORY_PAGE_SIZE = 24
-# History shows only finished Generations for now.
-HISTORY_STATUSES = ("succeeded", "failed")
+IN_PROGRESS_STATUSES = ("pending", "processing")
+HISTORY_STATUSES = (*IN_PROGRESS_STATUSES, "succeeded", "failed")
 PROVIDER_TIMEOUT_SECONDS = 120.0
+# Background work dies with the process. A Generation still in progress this long
+# after it was created has no work left behind it, so it reads as failed.
+STUCK_AFTER = timedelta(seconds=PROVIDER_TIMEOUT_SECONDS + 120)
+STUCK_ERROR_CODE = "INTERRUPTED"
+STUCK_ERROR_MESSAGE = "This Generation stopped before it finished. Please try again."
 
 _LOGO_STAMP_MODES = (LogoModeEnum.watermark, LogoModeEnum.both)
 
@@ -57,6 +64,10 @@ class GenerationPage:
 
 
 ProviderCall = Callable[..., Awaitable[ProviderResult]]
+BackgroundRunner = Callable[[Coroutine[Any, Any, None]], None]
+
+# Strong references, so running Generations are not garbage-collected mid-flight.
+_background_tasks: set[asyncio.Task] = set()
 
 
 async def call_provider(
@@ -99,97 +110,121 @@ async def call_provider(
         raise ProviderError(code, user_msg) from exc
 
 
+def run_in_background(work: Coroutine[Any, Any, None]) -> None:
+    """Run `work` as a task on the current event loop; it dies with the process."""
+    task = asyncio.get_running_loop().create_task(work)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
 async def start_generation(
     client: Client,
     brand: dict,
     request: GenerateRequest | dict,
     *,
     call_provider: ProviderCall = call_provider,
+    run_in_background: BackgroundRunner = run_in_background,
 ) -> dict:
-    """Make one Generation for `brand` and return its finished row."""
+    """Store a pending Generation for `brand`, hand the work to the background, return the row.
+
+    Input, Logo and Provider Key problems raise before anything is stored. Everything
+    after that (the Provider call, resize, watermark, upload) ends up on the row as
+    `succeeded` or `failed`; read it back with `get_generation`.
+    """
     body = parse_input(GenerateRequest, request)
-    brand_id = brand["id"]
-    brand_has_logo = bool(brand.get("logo_path"))
-
-    if body.logo_mode in _LOGO_STAMP_MODES and not brand_has_logo:
+    if body.logo_mode in _LOGO_STAMP_MODES and not brand.get("logo_path"):
         raise LogoRequiredError()
+    active_key = _active_key(client, brand["id"], body.provider.value)
 
-    preset_w, preset_h, _label = PLATFORM_PRESETS[body.platform_preset.value]
-    active_key = _active_key(client, brand_id, body.provider.value)
-
-    aspect_ratio = PRESET_TO_ASPECT_RATIO[body.platform_preset.value]
-    platform = build_platform_context(
-        preset_id=body.platform_preset.value,
-        width=preset_w,
-        height=preset_h,
-        aspect_ratio=aspect_ratio,
-    )
-    brand_context = _brand_kit_context(client, brand_id, brand["name"])
-
-    generation_id = uuid4()
-    resolved_model = MODEL_FOR_PROVIDER[body.provider.value]
-
-    client.table("generations").insert(
-        {
-            "id": str(generation_id),
-            "brand_id": brand_id,
-            "prompt": body.prompt,
-            "provider": body.provider.value,
-            "model": resolved_model,
-            "platform_preset": body.platform_preset.value,
-            "width": preset_w,
-            "height": preset_h,
-            "logo_mode": body.logo_mode.value,
-            "status": "pending",
-        }
-    ).execute()
-
+    row = _insert_pending(client, brand["id"], body)
     logger.info(
         "generate start generation_id=%s brand_id=%s provider=%s preset=%s logo_mode=%s",
-        generation_id, brand_id, body.provider.value,
+        row["id"], brand["id"], body.provider.value,
         body.platform_preset.value, body.logo_mode.value,
     )
+    run_in_background(_make_image(client, brand, row, active_key, call_provider))
+    return row
 
+
+def _insert_pending(client: Client, brand_id: str, body: GenerateRequest) -> dict:
+    width, height, _label = PLATFORM_PRESETS[body.platform_preset.value]
+    return (
+        client.table("generations")
+        .insert(
+            {
+                "id": str(uuid4()),
+                "brand_id": brand_id,
+                "prompt": body.prompt,
+                "provider": body.provider.value,
+                "model": MODEL_FOR_PROVIDER[body.provider.value],
+                "platform_preset": body.platform_preset.value,
+                "width": width,
+                "height": height,
+                "logo_mode": body.logo_mode.value,
+                "status": "pending",
+            }
+        )
+        .execute()
+        .data[0]
+    )
+
+
+async def _make_image(
+    client: Client, brand: dict, row: dict, active_key: dict, call_provider: ProviderCall
+) -> None:
+    """Drive a pending Generation to `succeeded` or `failed`. Never raises."""
+    generation_id = row["id"]
+    brand_id = brand["id"]
     try:
-        client.table("generations").update({"status": "processing"}).eq(
-            "id", str(generation_id)
-        ).execute()
+        claimed = (
+            client.table("generations")
+            .update({"status": "processing"})
+            .eq("id", generation_id)
+            .eq("status", "pending")
+            .execute()
+            .data
+        )
+        if not claimed:
+            logger.warning("generate skipped, no longer pending generation_id=%s", generation_id)
+            return
 
+        preset = row["platform_preset"]
+        width, height = row["width"], row["height"]
+        aspect_ratio = PRESET_TO_ASPECT_RATIO[preset]
         full_prompt = compose_full_prompt(
-            user_prompt=body.prompt,
-            brand_context=brand_context,
-            platform=platform,
-            logo_mode=body.logo_mode.value,
-            brand_has_logo=brand_has_logo,
+            user_prompt=row["prompt"],
+            brand_context=_brand_kit_context(client, brand_id, brand["name"]),
+            platform=build_platform_context(
+                preset_id=preset, width=width, height=height, aspect_ratio=aspect_ratio
+            ),
+            logo_mode=row["logo_mode"],
+            brand_has_logo=bool(brand.get("logo_path")),
         )
         api_key = read_secret(active_key["vault_secret_id"], client)
 
         result = await call_provider(
-            body.provider,
+            ProviderEnum(row["provider"]),
             api_key=api_key,
             prompt=full_prompt,
-            width=preset_w,
-            height=preset_h,
+            width=width,
+            height=height,
             aspect_ratio=aspect_ratio,
-            model=resolved_model,
+            model=row["model"],
         )
 
-        image_bytes = resize_to_preset(result.image_bytes, preset_w, preset_h)
-        if body.logo_mode in _LOGO_STAMP_MODES:
+        image_bytes = resize_to_preset(result.image_bytes, width, height)
+        if LogoModeEnum(row["logo_mode"]) in _LOGO_STAMP_MODES:
             logo_bytes = client.storage.from_(settings.STORAGE_BUCKET).download(
                 brand["logo_path"]
             )
             image_bytes = apply_watermark(image_bytes, logo_bytes)
 
         image_path = f"brands/{brand_id}/generations/{generation_id}.png"
-        client.storage.from_(settings.STORAGE_BUCKET).upload(
-            image_path,
-            image_bytes,
-            {"content-type": "image/png", "upsert": "false"},
-        )
+        bucket = client.storage.from_(settings.STORAGE_BUCKET)
+        bucket.upload(image_path, image_bytes, {"content-type": "image/png", "upsert": "false"})
 
         now_iso = datetime.now(timezone.utc).isoformat()
-        updated = (
+        finished = (
             client.table("generations")
             .update(
                 {
@@ -199,37 +234,18 @@ async def start_generation(
                     "completed_at": now_iso,
                 }
             )
-            .eq("id", str(generation_id))
+            .eq("id", generation_id)
+            .eq("status", "processing")
             .execute()
+            .data
         )
+        if not finished:
+            # Reported as failed while we worked (see STUCK_AFTER); keep no orphan image.
+            logger.warning("generate finished too late generation_id=%s", generation_id)
+            bucket.remove([image_path])
+            return
         _touch_key(client, active_key["id"], now_iso)
-
-        row = updated.data[0] if updated.data else None
-        if row is None:
-            row = _refetch(client, generation_id)
-        if row is None:
-            logger.error(
-                "No row data for succeeded generation %s brand_id=%s; constructing minimal row",
-                generation_id, brand_id,
-            )
-            row = {
-                "id": str(generation_id),
-                "prompt": body.prompt,
-                "provider": body.provider.value,
-                "model": resolved_model,
-                "platform_preset": body.platform_preset.value,
-                "width": preset_w,
-                "height": preset_h,
-                "logo_mode": body.logo_mode.value,
-                "status": "succeeded",
-                "image_path": image_path,
-                "error_code": None,
-                "error_message": None,
-                "created_at": now_iso,
-                "completed_at": now_iso,
-            }
         logger.info("generate success generation_id=%s brand_id=%s", generation_id, brand_id)
-        return row
 
     except ProviderError as e:
         _mark_failed(client, generation_id, e.code, e.user_message)
@@ -237,14 +253,15 @@ async def start_generation(
             "generate failed code=%s generation_id=%s brand_id=%s",
             e.code, generation_id, brand_id,
         )
-        raise ProviderFailedError(e.code, e.user_message) from e
-    except Exception as e:
+    except Exception:
         logger.exception(
             "generate pipeline unexpected error generation_id=%s brand_id=%s",
             generation_id, brand_id,
         )
-        _mark_failed(client, generation_id, "INTERNAL_ERROR", "Internal error")
-        raise UnexpectedError() from e
+        try:
+            _mark_failed(client, generation_id, "INTERNAL_ERROR", "Internal error")
+        except Exception:
+            logger.exception("could not mark generation failed generation_id=%s", generation_id)
 
 
 def list_generations(
@@ -261,12 +278,8 @@ def list_generations(
     if status is not None and status not in HISTORY_STATUSES:
         raise InvalidInputError(f"Invalid status filter: {status}")
 
-    query = (
-        client.table("generations")
-        .select("*")
-        .eq("brand_id", brand["id"])
-        .in_("status", list(HISTORY_STATUSES))
-    )
+    fail_stuck_generations(client, brand)
+    query = client.table("generations").select("*").eq("brand_id", brand["id"])
     if provider:
         query = query.eq("provider", provider)
     if status:
@@ -300,16 +313,32 @@ def list_generations(
 
 
 def get_generation(client: Client, brand: dict, generation_id: UUID | str) -> dict:
-    """One finished Generation of `brand`."""
+    """One Generation of `brand`, in whatever status it is in."""
     row = _find_generation(client, brand, generation_id)
-    # A non-terminal row (in flight, or left stuck by a crash) is not part of history.
-    if row["status"] not in HISTORY_STATUSES:
-        raise GenerationNotFoundError()
+    if _is_stuck(row):
+        failed = _mark_failed(client, row["id"], STUCK_ERROR_CODE, STUCK_ERROR_MESSAGE)
+        row = failed[0] if failed else _find_generation(client, brand, generation_id)
     logger.info(
         "history detail brand_id=%s generation_id=%s status=%s",
         brand["id"], generation_id, row.get("status"),
     )
     return row
+
+
+def fail_stuck_generations(client: Client, brand: dict) -> None:
+    """Mark the Brand's Generations in progress for longer than STUCK_AFTER as failed."""
+    cutoff = datetime.now(timezone.utc) - STUCK_AFTER
+    stuck = (
+        client.table("generations")
+        .update(_failure(STUCK_ERROR_CODE, STUCK_ERROR_MESSAGE))
+        .eq("brand_id", brand["id"])
+        .in_("status", list(IN_PROGRESS_STATUSES))
+        .lt("created_at", cutoff.isoformat())
+        .execute()
+        .data
+    )
+    for row in stuck or []:
+        logger.warning("generation stuck, marked failed generation_id=%s", row["id"])
 
 
 def delete_generation(client: Client, brand: dict, generation_id: UUID | str) -> None:
@@ -419,15 +448,32 @@ def _brand_kit_context(client: Client, brand_id: str, brand_name: str) -> BrandC
     )
 
 
-def _mark_failed(client: Client, generation_id: UUID, code: str, message: str) -> None:
-    client.table("generations").update(
-        {
-            "status": "failed",
-            "error_code": code,
-            "error_message": (message or "")[:1000],
-            "completed_at": datetime.now(timezone.utc).isoformat(),
-        }
-    ).eq("id", str(generation_id)).execute()
+def _mark_failed(client: Client, generation_id: str, code: str, message: str) -> list[dict]:
+    """Fail the Generation if it is still in progress; returns the rows it changed."""
+    return (
+        client.table("generations")
+        .update(_failure(code, message))
+        .eq("id", str(generation_id))
+        .in_("status", list(IN_PROGRESS_STATUSES))
+        .execute()
+        .data
+    )
+
+
+def _failure(code: str, message: str) -> dict:
+    return {
+        "status": "failed",
+        "error_code": code,
+        "error_message": (message or "")[:1000],
+        "completed_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _is_stuck(row: dict) -> bool:
+    if row["status"] not in IN_PROGRESS_STATUSES:
+        return False
+    created_at = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
+    return datetime.now(timezone.utc) - created_at > STUCK_AFTER
 
 
 def _touch_key(client: Client, key_id: str, now_iso: str) -> None:
@@ -435,21 +481,6 @@ def _touch_key(client: Client, key_id: str, now_iso: str) -> None:
         client.table("provider_keys").update({"last_used_at": now_iso}).eq("id", key_id).execute()
     except Exception:
         logger.warning("Failed to update last_used_at for key %s (non-critical)", key_id)
-
-
-def _refetch(client: Client, generation_id: UUID) -> dict | None:
-    try:
-        return (
-            client.table("generations")
-            .select("*")
-            .eq("id", str(generation_id))
-            .single()
-            .execute()
-            .data
-        )
-    except Exception:
-        logger.warning("Failed to re-fetch generation %s after success update", generation_id)
-        return None
 
 
 def _is_already_missing_storage_error(exc: Exception) -> bool:

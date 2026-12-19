@@ -18,6 +18,33 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# Columns a real insert returns as NULL when the payload leaves them out.
+_NULLABLE_COLUMNS = {
+    "generations": dict.fromkeys(
+        ("provider_request_id", "image_path", "error_code", "error_message", "completed_at")
+    ),
+}
+
+
+def _earlier(left: str, right: str) -> bool:
+    """Compare timestamps the way Postgres would, not as strings."""
+    return datetime.fromisoformat(left) < datetime.fromisoformat(right)
+
+
+class FakeBackground:
+    """Holds background work until a test runs it, so a test can look in between."""
+
+    def __init__(self):
+        self.queued: list = []
+
+    def __call__(self, work) -> None:
+        self.queued.append(work)
+
+    async def run_all(self) -> None:
+        while self.queued:
+            await self.queued.pop(0)
+
+
 class FakeStorageError(StorageException):
     def __init__(self, message: str, status: int = 500, code: str = "StorageError"):
         super().__init__(message)
@@ -97,6 +124,10 @@ class _Query:
         self.filters.append(lambda row: row.get(key) in allowed)
         return self
 
+    def lt(self, key, value):
+        self.filters.append(lambda row: _earlier(row.get(key), value))
+        return self
+
     def order(self, key, desc=False):
         self.orders.append((key, desc))
         return self
@@ -133,7 +164,13 @@ class _Query:
         return rows[: self.limit_n] if self.limit_n is not None else rows
 
     def _insert(self):
-        row = {"id": str(uuid4()), "created_at": _now(), "updated_at": _now(), **self.payload}
+        row = {
+            "id": str(uuid4()),
+            "created_at": _now(),
+            "updated_at": _now(),
+            **_NULLABLE_COLUMNS.get(self.table, {}),
+            **self.payload,
+        }
         self.store.check_unique(self.table, row)
         self.store.rows(self.table).append(row)
         return [dict(row)]
