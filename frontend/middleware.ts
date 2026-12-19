@@ -19,8 +19,10 @@ export default clerkMiddleware(async (auth, req) => {
   if (!isPublic(req)) await auth.protect()
 })
 
+// /mcp and its OAuth metadata carry Agents' OAuth tokens, not Clerk sessions, and
+// are proxied to FastAPI, which checks them itself; the middleware skips them.
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|mcp(?:/|$)|\\.well-known/oauth-(?:protected-resource|authorization-server)|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 }

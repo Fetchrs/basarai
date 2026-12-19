@@ -11,3 +11,8 @@ def get_service_client() -> Client:
         settings.SUPABASE_SECRET_KEY,
         options=ClientOptions(postgrest_client_timeout=30, storage_client_timeout=30),
     )
+
+
+def public_url(path: str) -> str:
+    """The public URL of an object in the storage bucket."""
+    return f"{settings.SUPABASE_URL}/storage/v1/object/public/{settings.STORAGE_BUCKET}/{path}"

@@ -7,6 +7,13 @@ from pydantic import BaseModel, field_validator
 from app.services.kit_summary import KitStatusEnum
 
 
+TAGLINE_MAX_LENGTH = 160
+AUDIENCE_MIN_LENGTH = 2
+AUDIENCE_MAX_LENGTH = 500
+MAX_COLORS = 3
+AVOID_WORDS_MAX_LENGTH = 500
+
+
 class ToneEnum(str, Enum):
     formal = "formal"
     casual = "casual"
@@ -30,8 +37,8 @@ class KitAnswers(BaseModel):
         v = v.strip()
         if not v:
             return None
-        if len(v) > 160:
-            raise ValueError("Tagline must be 160 characters or less")
+        if len(v) > TAGLINE_MAX_LENGTH:
+            raise ValueError(f"Tagline must be {TAGLINE_MAX_LENGTH} characters or less")
         return v
 
     @field_validator("audience")
@@ -42,17 +49,17 @@ class KitAnswers(BaseModel):
         v = v.strip()
         if not v:
             return None
-        if len(v) < 2:
-            raise ValueError("Audience must be at least 2 characters")
-        if len(v) > 500:
-            raise ValueError("Audience must be 500 characters or less")
+        if len(v) < AUDIENCE_MIN_LENGTH:
+            raise ValueError(f"Audience must be at least {AUDIENCE_MIN_LENGTH} characters")
+        if len(v) > AUDIENCE_MAX_LENGTH:
+            raise ValueError(f"Audience must be {AUDIENCE_MAX_LENGTH} characters or less")
         return v
 
     @field_validator("colors")
     @classmethod
     def validate_colors(cls, v: list[str]) -> list[str]:
-        if len(v) > 3:
-            raise ValueError("At most 3 colors are allowed")
+        if len(v) > MAX_COLORS:
+            raise ValueError(f"At most {MAX_COLORS} colors are allowed")
         result = []
         for item in v:
             if not re.match(r"^#[0-9A-Fa-f]{6}$", item):
@@ -68,8 +75,8 @@ class KitAnswers(BaseModel):
         v = v.strip()
         if not v:
             return None
-        if len(v) > 500:
-            raise ValueError("Avoid words must be 500 characters or less")
+        if len(v) > AVOID_WORDS_MAX_LENGTH:
+            raise ValueError(f"Avoid words must be {AVOID_WORDS_MAX_LENGTH} characters or less")
         return v
 
 

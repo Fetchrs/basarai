@@ -145,8 +145,6 @@ export interface GenerationResponse {
   completed_at: string | null
 }
 
-export type GenerationHistoryStatus = 'succeeded' | 'failed'
-
 export interface GenerationHistoryItem {
   id: string
   prompt_excerpt: string
@@ -156,7 +154,7 @@ export interface GenerationHistoryItem {
   width: number
   height: number
   logo_mode: LogoMode
-  status: GenerationHistoryStatus
+  status: GenerationStatus
   image_url: string | null
   error_message: string | null
   created_at: string

@@ -1,20 +1,14 @@
 import logging
-from uuid import uuid4
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 from app.core.auth import User, get_current_user, is_admin_email
 from app.core.supabase import get_service_client
 from app.models.profile import ProfileResponse, UpdateProfileRequest
+from app.routers.service_adapter import error_response
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-
-def _error_response(status_code: int, code: str, message: str) -> HTTPException:
-    return HTTPException(
-        status_code=status_code,
-        detail={"error": {"code": code, "message": message, "request_id": str(uuid4())}},
-    )
 
 
 @router.get("/me", response_model=ProfileResponse)
@@ -29,7 +23,7 @@ async def get_profile(current_user: User = Depends(get_current_user)):
     )
 
     if result is None or result.data is None:
-        raise _error_response(
+        raise error_response(
             status.HTTP_404_NOT_FOUND,
             "PROFILE_NOT_FOUND",
             "Profile not found",
@@ -54,7 +48,7 @@ async def update_profile(
     update_data = body.model_dump(exclude_unset=True)
 
     if not update_data:
-        raise _error_response(
+        raise error_response(
             status.HTTP_400_BAD_REQUEST,
             "VALIDATION_ERROR",
             "No fields provided for update",
@@ -69,7 +63,7 @@ async def update_profile(
     )
 
     if not result.data:
-        raise _error_response(
+        raise error_response(
             status.HTTP_404_NOT_FOUND,
             "PROFILE_NOT_FOUND",
             "Profile not found",

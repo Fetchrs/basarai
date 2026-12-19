@@ -19,7 +19,7 @@ _jwks_client = PyJWKClient(
     f"{settings.CLERK_ISSUER}/.well-known/jwks.json",
     cache_jwk_set=True,
     lifespan=3600,
-    timeout=5,
+    timeout=30,
 )
 
 
@@ -53,6 +53,28 @@ def _authorized_parties() -> list[str]:
     return [p.strip() for p in settings.CLERK_AUTHORIZED_PARTIES.split(",") if p.strip()]
 
 
+def decode_clerk_jwt(
+    token: str, *, require: list[str], audience: str | None = None
+) -> dict:
+    """Verify a JWT Clerk signed for this instance and return its claims.
+
+    Checks the RS256 signature against the instance JWKS, the issuer, expiry, and
+    the `require`d claims; the audience only when `audience` is given. Raises
+    PyJWKClientConnectionError when the JWKS can't be fetched (an outage), and
+    PyJWKClientError or PyJWTError for a token that is not valid.
+    """
+    signing_key = _jwks_client.get_signing_key_from_jwt(token)
+    return jwt.decode(
+        token,
+        signing_key.key,
+        algorithms=["RS256"],
+        issuer=settings.CLERK_ISSUER,
+        audience=audience,
+        leeway=5,
+        options={"verify_aud": audience is not None, "require": require},
+    )
+
+
 def resolve_profile(clerk_id: str) -> str:
     """Map a Clerk user id (JWT sub) to the internal profiles.user_id UUID."""
     client = get_service_client()
@@ -80,11 +102,7 @@ def resolve_profile(clerk_id: str) -> str:
     )
     rows = result.data or []
     if not rows or not rows[0].get("user_id"):
-        raise _auth_error(
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-            "INTERNAL_ERROR",
-            "Failed to resolve user profile",
-        )
+        raise RuntimeError(f"No profile for Clerk user {clerk_id} after upsert")
     return str(rows[0]["user_id"])
 
 
@@ -98,10 +116,10 @@ def get_current_user(
             "Missing authentication credentials",
         )
 
-    token = credentials.credentials
-
     try:
-        signing_key = _jwks_client.get_signing_key_from_jwt(token)
+        payload = decode_clerk_jwt(
+            credentials.credentials, require=["exp", "nbf", "iat", "iss", "sub"]
+        )
     except PyJWKClientConnectionError:
         # JWKS endpoint unreachable — a real outage, not a bad token.
         logger.exception("JWKS client failed while verifying token")
@@ -111,28 +129,8 @@ def get_current_user(
             "Authentication service unavailable",
         ) from None
     except (PyJWKClientError, PyJWTError):
-        # Malformed token, or a kid the JWKS does not know — attacker-controlled
-        # input, never a server error.
-        logger.warning("Invalid authentication token")
-        raise _auth_error(
-            status.HTTP_401_UNAUTHORIZED,
-            "INVALID_TOKEN",
-            "Invalid authentication token",
-        ) from None
-
-    try:
-        payload = jwt.decode(
-            token,
-            signing_key.key,
-            algorithms=["RS256"],
-            issuer=settings.CLERK_ISSUER,
-            leeway=5,
-            options={
-                "verify_aud": False,
-                "require": ["exp", "nbf", "iat", "iss", "sub"],
-            },
-        )
-    except PyJWTError:
+        # Malformed token, a kid the JWKS does not know, or bad claims —
+        # attacker-controlled input, never a server error.
         logger.warning("Invalid authentication token")
         raise _auth_error(
             status.HTTP_401_UNAUTHORIZED,
@@ -166,8 +164,6 @@ def get_current_user(
 
     try:
         user_id = resolve_profile(sub)
-    except HTTPException:
-        raise
     except Exception:
         logger.exception("Failed to resolve profile")
         raise _auth_error(

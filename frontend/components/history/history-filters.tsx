@@ -2,7 +2,14 @@
 
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { PLATFORM_PRESETS, PRESETS_BY_PLATFORM } from '@/lib/presets'
-import type { PlatformPreset } from '@/types'
+import type { GenerationStatus, PlatformPreset } from '@/types'
+
+const STATUS_OPTIONS: { value: GenerationStatus; label: string }[] = [
+  { value: 'pending', label: 'Pending' },
+  { value: 'processing', label: 'Processing' },
+  { value: 'succeeded', label: 'Succeeded' },
+  { value: 'failed', label: 'Failed' },
+]
 
 interface HistoryFiltersProps {
   provider: string | undefined
@@ -21,7 +28,7 @@ export function HistoryFilters({
   onStatusChange,
   onPresetChange,
 }: HistoryFiltersProps) {
-  const statusValue = status === 'succeeded' || status === 'failed' ? status : 'all'
+  const statusValue = STATUS_OPTIONS.some((o) => o.value === status) ? (status as GenerationStatus) : 'all'
 
   return (
     <div className="flex flex-wrap items-center gap-3">
@@ -29,11 +36,7 @@ export function HistoryFilters({
         aria-label="Status"
         value={statusValue}
         onChange={(v) => onStatusChange(v === 'all' ? undefined : v)}
-        options={[
-          { value: 'all', label: 'All' },
-          { value: 'succeeded', label: 'Succeeded' },
-          { value: 'failed', label: 'Failed' },
-        ]}
+        options={[{ value: 'all', label: 'All' }, ...STATUS_OPTIONS]}
       />
       <label htmlFor="history-provider" className="sr-only">
         Filter by provider

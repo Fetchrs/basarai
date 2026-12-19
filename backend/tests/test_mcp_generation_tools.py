@@ -1,0 +1,393 @@
+"""Generation tools, called by an Agent over `/mcp`."""
+
+import base64
+import io
+import threading
+
+import anyio
+import pytest
+from PIL import Image
+
+from app.core.auth import User
+from app.mcp_server.generation_tools import GenerationRuntime
+from app.services import brands, generations
+from app.services.providers.base import ProviderError
+from tests.fakes import FakeBackground, FakeSupabase, ago, png, provider_returning
+from tests.mcp_support import connect_agent
+from tests.test_platform_preset_schema import database_platform_presets
+
+ALICE = User(id="user-alice", email="")
+BOB = User(id="user-bob", email="")
+
+
+
+
+
+
+
+
+@pytest.fixture
+def db():
+    return FakeSupabase()
+
+
+@pytest.fixture
+def background():
+    return FakeBackground()
+
+
+@pytest.fixture
+def runtime(background):
+    """Background work waits for the test; get_generation waits briefly."""
+    return GenerationRuntime(
+        call_provider=provider_returning(png(1080, 1920)),
+        run_in_background=background,
+        wait_seconds=0.2,
+        poll_interval_seconds=0.01,
+    )
+
+
+@pytest.fixture
+def brand(db):
+    row = db.add_brand(ALICE.id, "Acme")
+    db.add_active_key(row["id"], "openai")
+    return row
+
+
+def _generate_args(brand, **overrides) -> dict:
+    return {
+        "brand_id": brand["id"],
+        "prompt": "A cosy café at dawn",
+        "provider": "openai",
+        "platform_preset": "instagram_story",
+        **overrides,
+    }
+
+
+@pytest.mark.asyncio
+async def test_generation_options_offer_only_platform_presets_the_database_accepts(db):
+    async with connect_agent(db, ALICE) as agent:
+        result = await agent.call_tool("list_generation_options", {})
+
+    options = result.structuredContent
+    assert not result.isError
+    assert {p["id"] for p in options["providers"]} == {"openai", "gemini"}
+    assert {m["id"] for m in options["logo_modes"]} == {"none", "prompt", "watermark", "both"}
+    presets = {p["id"]: p for p in options["platform_presets"]}
+    assert presets["instagram_story"]["width"] == 1080
+    assert presets["instagram_story"]["height"] == 1920
+    assert set(presets) <= database_platform_presets()
+
+
+@pytest.mark.asyncio
+async def test_tool_descriptions_state_the_limits_in_force(db, monkeypatch):
+    monkeypatch.setattr(generations, "IN_PROGRESS_LIMIT", 5)
+    monkeypatch.setattr(generations, "HISTORY_PAGE_SIZE", 30)
+
+    async with connect_agent(db, ALICE, GenerationRuntime(wait_seconds=20)) as agent:
+        tools = {tool.name: tool.description for tool in (await agent.list_tools()).tools}
+
+    assert "At most 5 of your Generations" in tools["generate_image"]
+    assert "waits up to about 20 seconds" in tools["get_generation"]
+    assert "30 per page" in tools["list_generations"]
+
+
+@pytest.mark.asyncio
+async def test_generate_image_returns_a_pending_generation_the_web_history_shows(
+    db, brand, runtime
+):
+    async with connect_agent(db, ALICE, runtime) as agent:
+        result = await agent.call_tool("generate_image", _generate_args(brand))
+
+    started = result.structuredContent
+    assert not result.isError
+    assert started["status"] == "pending"
+    assert started["image_url"] is None
+    owned = brands.get_owned_brand(db, ALICE, brand["id"])
+    history = generations.list_generations(db, owned)
+    assert [row["id"] for row in history.rows] == [started["id"]]
+    assert history.rows[0]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_generate_image_never_blocks_the_event_loop_on_the_database(db, brand, runtime):
+    db.calling_threads.clear()
+
+    async with connect_agent(db, ALICE, runtime) as agent:
+        result = await agent.call_tool("generate_image", _generate_args(brand))
+
+    assert not result.isError
+    assert db.calling_threads
+    assert threading.get_ident() not in db.calling_threads
+
+
+@pytest.mark.asyncio
+async def test_succeeded_generation_returns_its_url_and_a_small_preview(
+    db, brand, runtime, background
+):
+    async with connect_agent(db, ALICE, runtime) as agent:
+        started = await agent.call_tool("generate_image", _generate_args(brand))
+        await background.run_all()
+        result = await agent.call_tool(
+            "get_generation", {"generation_id": started.structuredContent["id"]}
+        )
+
+    generation = result.structuredContent
+    assert not result.isError
+    assert generation["status"] == "succeeded"
+    assert generation["prompt"] == "A cosy café at dawn"
+    assert generation["provider"] == "openai"
+    assert generation["platform_preset"] == "instagram_story"
+    assert generation["logo_mode"] == "none"
+    assert generation["image_url"].endswith(f"/generations/{generation['id']}.png")
+    images = [block for block in result.content if block.type == "image"]
+    assert len(images) == 1
+    assert images[0].mimeType == "image/png"
+    preview = Image.open(io.BytesIO(base64.b64decode(images[0].data)))
+    assert preview.size == (288, 512)
+
+
+@pytest.mark.asyncio
+async def test_succeeded_generation_whose_image_cannot_be_read_still_returns_its_url(
+    db, brand, runtime, caplog
+):
+    done = db.add_generation(brand["id"])
+    del db.objects[done["image_path"]]
+
+    async with connect_agent(db, ALICE, runtime) as agent:
+        result = await agent.call_tool("get_generation", {"generation_id": done["id"]})
+
+    assert not result.isError
+    assert result.structuredContent["image_url"].endswith(f"/generations/{done['id']}.png")
+    assert [block.type for block in result.content] == ["text"]
+    assert "preview unavailable" in caplog.text
+    assert not [r for r in caplog.records if r.exc_info]
+
+
+# Following a running Generation
+
+
+@pytest.mark.asyncio
+async def test_get_generation_returns_the_current_state_when_the_wait_runs_out(db, brand, runtime):
+    running = db.add_generation(
+        brand["id"], status="processing", image_path=None, completed_at=None
+    )
+
+    async with connect_agent(db, ALICE, runtime) as agent:
+        start = anyio.current_time()
+        result = await agent.call_tool("get_generation", {"generation_id": running["id"]})
+        waited = anyio.current_time() - start
+
+    assert not result.isError
+    assert result.structuredContent["status"] == "processing"
+    assert [block.type for block in result.content] == ["text"]
+    assert waited >= runtime.wait_seconds
+
+
+@pytest.mark.asyncio
+async def test_get_generation_returns_as_soon_as_the_generation_finishes(
+    db, brand, background
+):
+    patient = GenerationRuntime(
+        call_provider=provider_returning(png(1080, 1920)),
+        run_in_background=background,
+        wait_seconds=30,
+        poll_interval_seconds=0.01,
+    )
+
+    async with connect_agent(db, ALICE, patient) as agent:
+        started = await agent.call_tool("generate_image", _generate_args(brand))
+
+        async def finish_soon():
+            await anyio.sleep(0.1)
+            await background.run_all()
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(finish_soon)
+            start = anyio.current_time()
+            result = await agent.call_tool(
+                "get_generation", {"generation_id": started.structuredContent["id"]}
+            )
+            waited = anyio.current_time() - start
+
+    assert result.structuredContent["status"] == "succeeded"
+    assert waited < 5
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_shows_on_the_generation_with_its_reason(db, brand, background):
+    async def refusing(_provider, **_kwargs):
+        raise ProviderError("CONTENT_POLICY", "The Provider refused this prompt.")
+
+    refused = GenerationRuntime(
+        call_provider=refusing,
+        run_in_background=background,
+        wait_seconds=0.2,
+        poll_interval_seconds=0.01,
+    )
+
+    async with connect_agent(db, ALICE, refused) as agent:
+        started = await agent.call_tool("generate_image", _generate_args(brand))
+        await background.run_all()
+        result = await agent.call_tool(
+            "get_generation", {"generation_id": started.structuredContent["id"]}
+        )
+
+    generation = result.structuredContent
+    assert generation["status"] == "failed"
+    assert generation["error_code"] == "CONTENT_POLICY"
+    assert generation["image_url"] is None
+    assert "failed. CONTENT_POLICY: The Provider refused this prompt." in result.content[0].text
+    assert [block.type for block in result.content] == ["text"]
+
+
+# Errors the Agent can act on
+
+
+@pytest.mark.asyncio
+async def test_missing_provider_key_is_a_tool_error_pointing_to_the_web_app(db, brand, runtime):
+    async with connect_agent(db, ALICE, runtime) as agent:
+        result = await agent.call_tool("generate_image", _generate_args(brand, provider="gemini"))
+
+    assert result.isError
+    assert result.content[0].text.endswith(
+        "NO_ACTIVE_KEY: This Brand has no active gemini Provider Key. Add or activate one on "
+        "the Brand's Keys page. Provider Keys are managed only in the Basar web app: ask the "
+        "User to do it there, then try again."
+    )
+    assert db.rows("generations") == []
+
+
+@pytest.mark.asyncio
+async def test_watermark_without_a_logo_is_a_tool_error(db, brand, runtime):
+    async with connect_agent(db, ALICE, runtime) as agent:
+        result = await agent.call_tool(
+            "generate_image", _generate_args(brand, logo_mode="watermark")
+        )
+
+    assert result.isError
+    assert result.content[0].text.endswith(
+        "LOGO_REQUIRED: This Logo Mode stamps the Brand's Logo, and the Brand has no Logo. "
+        "Upload one on the Brand's Settings page. Logos can be uploaded only in the Basar web "
+        "app: ask the User to do it there, or use the none or prompt Logo Mode."
+    )
+    assert db.rows("generations") == []
+
+
+@pytest.mark.asyncio
+async def test_a_fourth_generation_in_progress_is_a_tool_error_saying_to_wait(db, brand, runtime):
+    async with connect_agent(db, ALICE, runtime) as agent:
+        for _ in range(3):
+            assert not (await agent.call_tool("generate_image", _generate_args(brand))).isError
+        result = await agent.call_tool("generate_image", _generate_args(brand))
+
+    assert result.isError
+    assert "GENERATION_LIMIT_REACHED" in result.content[0].text
+    assert "Wait for one to finish" in result.content[0].text
+    assert len(db.rows("generations")) == 3
+
+
+# History
+
+
+@pytest.mark.asyncio
+async def test_list_generations_is_newest_first_and_includes_running_ones(db, brand, runtime):
+    older = db.add_generation(brand["id"], created_at=ago(minutes=2))
+    running = db.add_generation(
+        brand["id"],
+        status="pending",
+        image_path=None,
+        completed_at=None,
+        created_at=ago(seconds=5),
+    )
+
+    async with connect_agent(db, ALICE, runtime) as agent:
+        result = await agent.call_tool("list_generations", {"brand_id": brand["id"]})
+
+    page = result.structuredContent
+    assert [g["id"] for g in page["generations"]] == [running["id"], older["id"]]
+    assert page["generations"][0]["status"] == "pending"
+    assert page["next_cursor"] is None
+
+
+@pytest.mark.asyncio
+async def test_list_generations_filters_by_provider_and_status(db, brand, runtime):
+    wanted = db.add_generation(
+        brand["id"], provider="gemini", status="failed", image_path=None,
+        error_code="TIMEOUT", error_message="Took too long",
+    )
+    db.add_generation(brand["id"], provider="gemini", status="succeeded")
+    db.add_generation(
+        brand["id"], provider="openai", status="failed", image_path=None,
+        error_code="TIMEOUT", error_message="Took too long",
+    )
+
+    async with connect_agent(db, ALICE, runtime) as agent:
+        result = await agent.call_tool(
+            "list_generations", {"brand_id": brand["id"], "provider": "gemini", "status": "failed"}
+        )
+
+    assert [g["id"] for g in result.structuredContent["generations"]] == [wanted["id"]]
+
+
+@pytest.mark.asyncio
+async def test_list_generations_pages_with_the_cursor(db, brand, runtime):
+    made = [db.add_generation(brand["id"], created_at=ago(minutes=n)) for n in range(30)]
+
+    async with connect_agent(db, ALICE, runtime) as agent:
+        first = await agent.call_tool("list_generations", {"brand_id": brand["id"]})
+        second = await agent.call_tool(
+            "list_generations",
+            {"brand_id": brand["id"], "cursor": first.structuredContent["next_cursor"]},
+        )
+
+    ids = [g["id"] for g in first.structuredContent["generations"]]
+    ids += [g["id"] for g in second.structuredContent["generations"]]
+    assert ids == [g["id"] for g in made]
+    assert second.structuredContent["next_cursor"] is None
+
+
+@pytest.mark.asyncio
+async def test_delete_generation_removes_it_and_its_stored_image(db, brand, runtime):
+    generation = db.add_generation(brand["id"])
+
+    async with connect_agent(db, ALICE, runtime) as agent:
+        deleted = await agent.call_tool("delete_generation", {"generation_id": generation["id"]})
+        read = await agent.call_tool("get_generation", {"generation_id": generation["id"]})
+
+    assert not deleted.isError
+    assert db.rows("generations") == []
+    assert generation["image_path"] not in db.objects
+    assert read.isError
+    assert "GENERATION_NOT_FOUND" in read.content[0].text
+
+
+# Ownership
+
+
+@pytest.mark.asyncio
+async def test_another_users_brand_and_generation_read_as_not_found_in_every_tool(db, runtime):
+    bobs_brand = db.add_brand(BOB.id, "Bob's")
+    db.add_active_key(bobs_brand["id"], "openai")
+    bobs_generation = db.add_generation(bobs_brand["id"])
+
+    async with connect_agent(db, ALICE, runtime) as agent:
+        brand_calls = {
+            "generate_image": _generate_args(bobs_brand),
+            "list_generations": {"brand_id": bobs_brand["id"]},
+        }
+        generation_calls = {
+            "get_generation": {"generation_id": bobs_generation["id"]},
+            "delete_generation": {"generation_id": bobs_generation["id"]},
+        }
+        brand_results = [await agent.call_tool(n, a) for n, a in brand_calls.items()]
+        generation_results = [await agent.call_tool(n, a) for n, a in generation_calls.items()]
+
+    for result in brand_results:
+        assert result.isError
+        assert "BRAND_NOT_FOUND: Brand not found" in result.content[0].text
+    for result in generation_results:
+        assert result.isError
+        assert "GENERATION_NOT_FOUND: Generation not found" in result.content[0].text
+    assert len(db.rows("generations")) == 1
+    assert bobs_generation["image_path"] in db.objects
