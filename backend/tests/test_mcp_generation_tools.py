@@ -92,6 +92,19 @@ async def test_generation_options_offer_only_platform_presets_the_database_accep
 
 
 @pytest.mark.asyncio
+async def test_tool_descriptions_state_the_limits_in_force(db, monkeypatch):
+    monkeypatch.setattr(generations, "IN_PROGRESS_LIMIT", 5)
+    monkeypatch.setattr(generations, "HISTORY_PAGE_SIZE", 30)
+
+    async with connect_agent(db, ALICE, GenerationRuntime(wait_seconds=20)) as agent:
+        tools = {tool.name: tool.description for tool in (await agent.list_tools()).tools}
+
+    assert "At most 5 of your Generations" in tools["generate_image"]
+    assert "waits up to about 20 seconds" in tools["get_generation"]
+    assert "30 per page" in tools["list_generations"]
+
+
+@pytest.mark.asyncio
 async def test_generate_image_returns_a_pending_generation_the_web_history_shows(
     db, brand, runtime
 ):

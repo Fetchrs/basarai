@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field
 
 from app.mcp_server.auth import call_service
 from app.models.generation import (
+    PROMPT_MAX_LENGTH,
+    PROMPT_MIN_LENGTH,
     GenerationStatusEnum,
     LogoModeEnum,
     PlatformPresetEnum,
@@ -118,23 +120,31 @@ def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
             logo_modes=[Choice(id=m.value, label=_LOGO_MODE_LABELS[m]) for m in LogoModeEnum],
         )
 
-    @mcp.tool()
+    @mcp.tool(
+        description=(
+            "Start a Generation for one of your Brands and return it at once as pending.\n\n"
+            "The image is made in the background; follow it with get_generation. The "
+            "Brand Kit is applied when it is complete. See list_generation_options for "
+            "the values. The Brand needs an active Provider Key for the Provider, set "
+            f"in the Basar web app. At most {generations.IN_PROGRESS_LIMIT} of your "
+            "Generations can be in progress at once; wait for one to finish before "
+            "starting another."
+        )
+    )
     async def generate_image(
         brand_id: UUID,
-        prompt: Annotated[str, Field(description="What the image shows, 3 to 4000 characters.")],
+        prompt: Annotated[
+            str,
+            Field(
+                description=(
+                    f"What the image shows, {PROMPT_MIN_LENGTH} to {PROMPT_MAX_LENGTH} characters."
+                )
+            ),
+        ],
         provider: ProviderEnum,
         platform_preset: PlatformPresetEnum,
         logo_mode: LogoModeEnum = LogoModeEnum.none,
     ) -> GenerationOut:
-        """Start a Generation for one of your Brands and return it at once as pending.
-
-        The image is made in the background; follow it with get_generation. The
-        Brand Kit is applied when it is complete. See list_generation_options for
-        the values. The Brand needs an active Provider Key for the Provider, set
-        in the Basar web app. At most 3 of your Generations can be in progress at
-        once; wait for one to finish before starting another.
-        """
-
         def start(db, user) -> Awaitable[dict]:
             brand = brands.get_owned_brand(db, user, brand_id)
             return generations.start_generation(
@@ -152,16 +162,17 @@ def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
 
         return _generation_out(await call_service(start))
 
-    @mcp.tool()
+    @mcp.tool(
+        description=(
+            "Read one of your Generations: status, prompt, Provider, Platform Preset, "
+            "Logo Mode, image URL, and the reason if it failed.\n\n"
+            "While it is pending or processing, this waits up to about "
+            f"{runtime.wait_seconds:.0f} seconds for it to finish and returns early when "
+            "it does. If it is still running after that, call again. A succeeded "
+            "Generation also comes with a small preview of the image."
+        )
+    )
     async def get_generation(generation_id: UUID) -> Annotated[types.CallToolResult, GenerationOut]:
-        """Read one of your Generations: status, prompt, Provider, Platform Preset,
-        Logo Mode, image URL, and the reason if it failed.
-
-        While it is pending or processing, this waits up to about 45 seconds for
-        it to finish and returns early when it does. If it is still running
-        after that, call again. A succeeded Generation also comes with a small
-        preview of the image.
-        """
         brand = await call_service(
             lambda db, user: generations.owned_brand_of_generation(db, user, generation_id)
         )
@@ -179,20 +190,21 @@ def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
             row = await call_service(read)
         return await _generation_result(row)
 
-    @mcp.tool()
+    @mcp.tool(
+        description=(
+            "List one of your Brands' Generations, newest first, "
+            f"{generations.HISTORY_PAGE_SIZE} per page, including ones still pending or "
+            "processing.\n\n"
+            "Filter by Provider and by status (pending, processing, succeeded or "
+            "failed). Pass the returned next_cursor as cursor for the next page."
+        )
+    )
     async def list_generations(
         brand_id: UUID,
         provider: ProviderEnum | None = None,
         status: GenerationStatusEnum | None = None,
         cursor: str | None = None,
     ) -> GenerationPageOut:
-        """List one of your Brands' Generations, newest first, 24 per page,
-        including ones still pending or processing.
-
-        Filter by Provider and by status (pending, processing, succeeded or
-        failed). Pass the returned next_cursor as cursor for the next page.
-        """
-
         def page(db, user) -> generations.GenerationPage:
             return generations.list_generations(
                 db,
