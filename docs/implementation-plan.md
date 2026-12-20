@@ -55,7 +55,7 @@ Basar AI is a multi-brand SaaS for generating social images. Users create brands
 | Provider keys | Key rotation with single active key per provider | Allows safe rotation without downtime |
 | Generation lifecycle | `pending`/`processing`/`succeeded`/`failed` statuses | Preserves failure history and supports retries/ops visibility |
 | Admin | Operator-only (email allowlist) | Users manage their brands; operator monitors system |
-| AI Models | OpenAI `gpt-image-2` + Gemini `gemini-3-pro-image-preview` | Latest image generation models |
+| AI Models | OpenAI `gpt-image-2` + Gemini `gemini-3-pro-image` | Latest image generation models |
 | Summary derivation | Template concatenation | Deterministic, fast, no extra API costs |
 | History actions | View + Delete only | MVP scope; no prompt reuse |
 
@@ -94,8 +94,7 @@ Basar AI is a multi-brand SaaS for generating social images. Users create brands
                     │    Provider APIs         │
                     │  - OpenAI (gpt-image-2)  │
                     │  - Gemini API            │
-                    │    (gemini-3-pro-image-  │
-                    │     preview)             │
+                    │    (gemini-3-pro-image)  │
                     └──────────────────────────┘
 ```
 
@@ -864,7 +863,7 @@ async def generate_image(
                 prompt=full_prompt,
                 aspect_ratio=aspect_ratio,
                 image_size='1K',
-                model=request.model or 'gemini-3-pro-image-preview'
+                model=request.model or 'gemini-3-pro-image'
             )
 
         image_bytes = resize_to_preset(result.image_bytes, target_width, target_height)
@@ -984,7 +983,7 @@ async def gemini_generate(
     prompt: str,
     aspect_ratio: str,
     image_size: str = '1K',
-    model: str = 'gemini-3-pro-image-preview'
+    model: str = 'gemini-3-pro-image'
 ) -> ProviderResult:
     """
     Generate image using Gemini API via Google Gen AI SDK.
@@ -994,7 +993,7 @@ async def gemini_generate(
         prompt: Full prompt including brand context
         aspect_ratio: One of '1:1', '16:9', '9:16', '4:3', '3:4'
         image_size: '1K', '2K', or '4K' (default '1K' for MVP)
-        model: Model ID (default 'gemini-3-pro-image-preview')
+        model: Model ID (default 'gemini-3-pro-image')
 
     Returns:
         ProviderResult with PNG bytes and provider request id
@@ -1698,7 +1697,7 @@ supabase/
 
 | Model | Description |
 |-------|-------------|
-| `gemini-3-pro-image-preview` | Nano Banana Pro - highest quality (default) |
+| `gemini-3-pro-image` | Nano Banana Pro - highest quality (default) |
 
 ### Gemini Aspect Ratios and Sizes
 
