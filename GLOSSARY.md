@@ -1,6 +1,6 @@
 # Basar
 
-Basar lets a person keep their brands in one place and generate on-brand marketing images for them, using their own image-provider accounts.
+Basar lets a person keep their brands in one place and generate on-brand marketing images and videos for them, using their own image-provider accounts.
 
 ## Language
 
@@ -18,25 +18,33 @@ _Avoid_: Brand profile, style guide, brand settings
 The single image a **Brand** uses as its mark.
 
 **Provider Key**:
-A **Brand**'s own API key for an image **Provider**, kept secret by Basar and never shown back.
+A **Brand**'s own API key for a **Provider**, kept secret by Basar and never shown back. Only a Gemini Provider Key on a paid plan can make videos; Basar learns this from the first video it tries.
 _Avoid_: API key (ambiguous), credential, token
 
 **Provider**:
-An outside image-generation service a **Brand** brings its own account for (OpenAI or Gemini).
+An outside generation service a **Brand** brings its own account for: OpenAI (images) or Gemini (images and videos).
 _Avoid_: Model, vendor, engine
 
-### Images
+### Generations
 
 **Generation**:
-One request to produce a single image for a **Brand** from a prompt, plus its outcome. "Make an image" and "generate an image" both mean creating a Generation.
-_Avoid_: Render, creation, job, image (for the record itself)
+One request to produce a single image or a single video clip for a **Brand** from a prompt, plus its outcome. "Make an image", "make a video" and "generate" all mean creating a Generation; every Generation is either an image or a video.
+_Avoid_: Render, creation, job, image or video (for the record itself)
 
 **Platform Preset**:
-A named target placement (such as an Instagram post or a YouTube thumbnail) that fixes a **Generation**'s size and shape.
+A named target placement (such as an Instagram post, a YouTube thumbnail or an Instagram Reel) that fixes a **Generation**'s size and shape. Each Platform Preset is for images or for videos, never both.
 _Avoid_: Size, format, template
 
 **Logo Mode**:
-How a **Generation** uses the **Brand**'s **Logo**: not at all, described in the prompt, stamped on as a watermark, or both.
+How a **Generation** uses the **Brand**'s **Logo**: not at all, asked for in the prompt (for a video, the model is also shown the Logo), stamped on as a watermark, or both.
+
+**Cost Estimate**:
+What a video **Generation** is expected to cost on the User's own **Provider** bill, shown before it is made. Basar never charges for it.
+_Avoid_: Price, charge, fee
+
+**Start Image**:
+An image **Generation** of the same **Brand** that a video **Generation** begins from. The video's first frame is that image, cropped to the video's shape.
+_Avoid_: Source image, reference image, input image
 
 ### People and agents
 
