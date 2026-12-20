@@ -7,6 +7,10 @@ import { useDeleteGeneration } from '@/hooks/use-delete-generation'
 import { useBrand } from '@/hooks/use-brand'
 import { HistoryList } from '@/components/history/history-list'
 import { HistoryFilters } from '@/components/history/history-filters'
+// PROTOTYPE: video History variants (?variant=A|B|C, ?kind=all|image|video). Never merge.
+import { mergeEntries } from '@/components/history/video-prototype/mock'
+import { VariantA, VariantB, VariantC } from '@/components/history/video-prototype/variants'
+import { PrototypeSwitcher } from '@/components/generation/video-prototype/prototype-switcher'
 
 interface HistoryPageProps {
   params: { brandId: string }
@@ -63,6 +67,21 @@ export default function HistoryPage({ params }: HistoryPageProps) {
   )
 
   const filterString = buildHistorySearch(provider, status, preset, activeCursor) || undefined
+  const variant = (searchParams.get('variant') ?? 'A').toUpperCase()
+  const kind = searchParams.get('kind') ?? 'all'
+  const entries = mergeEntries(visibleItems, kind)
+  const allEntries = mergeEntries(visibleItems, 'all')
+  const counts = {
+    all: allEntries.length,
+    image: allEntries.filter((e) => e.kind === 'image').length,
+    video: allEntries.filter((e) => e.kind === 'video').length,
+  }
+  function setKind(k: string) {
+    const q = new URLSearchParams(searchParams.toString())
+    if (k === 'all') q.delete('kind'); else q.set('kind', k)
+    router.replace(`/${brandId}/history?${q.toString()}`)
+  }
+  const protoProps = { entries, brandId, search: filterString, kind, onKind: setKind, counts, onDelete: handleDelete }
 
   return (
     <div className="flex flex-col gap-6">
@@ -83,7 +102,11 @@ export default function HistoryPage({ params }: HistoryPageProps) {
           onPresetChange={(v) => updateFilters(provider, status, v)}
         />
       </div>
-      <HistoryList
+      {variant === 'A' && <VariantA {...protoProps} />}
+      {variant === 'B' && <VariantB {...protoProps} />}
+      {variant === 'C' && <VariantC {...protoProps} />}
+      <PrototypeSwitcher variants={['A', 'B', 'C']} names={{ A: 'Same grid, Kind filter', B: 'Gallery in real shapes', C: 'List with inline play' }} current={variant} />
+      {false && <HistoryList
         items={visibleItems}
         loading={loading}
         loadingMore={loadingMore}
@@ -94,7 +117,7 @@ export default function HistoryPage({ params }: HistoryPageProps) {
         search={filterString}
         filtered={Boolean(provider || status || preset)}
         onDelete={handleDelete}
-      />
+      />}
     </div>
   )
 }

@@ -8,7 +8,7 @@ import { SCENARIOS, type Scenario } from './shared'
 
 export function PrototypeSwitcher({
   variants, names, current, scenario,
-}: { variants: string[]; names: Record<string, string>; current: string; scenario: Scenario }) {
+}: { variants: string[]; names: Record<string, string>; current: string; scenario?: Scenario }) {
   const router = useRouter()
   const pathname = usePathname()
   const params = useSearchParams()
@@ -41,15 +41,15 @@ export function PrototypeSwitcher({
       <button type="button" onClick={() => step(-1)} aria-label="Previous variant"><ChevronLeft className="h-4 w-4" /></button>
       <span className="min-w-[180px] text-center font-medium">{current} ({names[current]})</span>
       <button type="button" onClick={() => step(1)} aria-label="Next variant"><ChevronRight className="h-4 w-4" /></button>
-      <span className="mx-1 h-4 w-px bg-white/30" />
-      <select
+      {scenario && <span className="mx-1 h-4 w-px bg-white/30" />}
+      {scenario && <select
         value={scenario}
         onChange={(e) => go({ state: e.target.value })}
         className="rounded-full bg-slate-800 px-2 py-1 text-[12px]"
         aria-label="Scenario"
       >
         {SCENARIOS.map((s) => <option key={s} value={s}>{s}</option>)}
-      </select>
+      </select>}
     </div>
   )
 }

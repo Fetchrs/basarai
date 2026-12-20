@@ -7,6 +7,7 @@ import { useGenerationDetail } from '@/hooks/use-generation-detail'
 import { useDeleteGeneration } from '@/hooks/use-delete-generation'
 import { HistoryDetail } from '@/components/history/history-detail'
 import { Loader2 } from 'lucide-react'
+import { VideoDetailPrototype } from '@/components/history/video-prototype/video-detail'
 
 interface GenerationDetailPageProps {
   params: { brandId: string; generationId: string }
@@ -18,7 +19,8 @@ export default function GenerationDetailPage({ params }: GenerationDetailPagePro
   const searchParams = useSearchParams()
   const backSearch = searchParams.toString() || undefined
 
-  const { detail, loading, error, notFound } = useGenerationDetail(brandId, generationId)
+  const isProto = generationId.startsWith('proto-')
+  const { detail, loading, error, notFound } = useGenerationDetail(brandId, isProto ? '00000000-0000-0000-0000-000000000000' : generationId)
   const { deleteGeneration } = useDeleteGeneration(brandId)
 
   const handleDelete = useCallback(
@@ -29,6 +31,9 @@ export default function GenerationDetailPage({ params }: GenerationDetailPagePro
   const handleDeleted = useCallback(() => {
     router.push(`/${brandId}/history${backSearch ? `?${backSearch}` : ''}`)
   }, [brandId, backSearch, router])
+
+  // PROTOTYPE: mock video Generations render their own detail page.
+  if (isProto) return <VideoDetailPrototype brandId={brandId} generationId={generationId} backSearch={backSearch} />
 
   if (loading) {
     return (
