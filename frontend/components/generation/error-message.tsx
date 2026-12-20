@@ -9,7 +9,8 @@ interface ErrorMessageProps {
 
 export function ErrorMessage({ code, message, brandId }: ErrorMessageProps) {
   return (
-    <Notice variant="danger">
+    // At the in-progress limit nothing failed: the User only has to wait.
+    <Notice variant={code === 'GENERATION_LIMIT_REACHED' ? 'warning' : 'danger'}>
       {message}{' '}
       {code === 'INVALID_KEY' && (
         <Link

@@ -40,8 +40,12 @@ class PlatformPresetEnum(str, Enum):
     youtube_banner = "youtube_banner"
 
 
+PROMPT_MIN_LENGTH = 3
+PROMPT_MAX_LENGTH = 4000
+
+
 class GenerateRequest(BaseModel):
-    prompt: str = Field(..., min_length=3, max_length=4000)
+    prompt: str = Field(..., min_length=PROMPT_MIN_LENGTH, max_length=PROMPT_MAX_LENGTH)
     provider: ProviderEnum
     platform_preset: PlatformPresetEnum
     logo_mode: LogoModeEnum = LogoModeEnum.none
@@ -50,10 +54,14 @@ class GenerateRequest(BaseModel):
     @classmethod
     def strip_prompt(cls, v: str) -> str:
         v = v.strip()
-        if len(v) < 3:
-            raise ValueError("Prompt must be at least 3 characters after trimming")
-        if len(v) > 4000:
-            raise ValueError("Prompt must be at most 4000 characters after trimming")
+        if len(v) < PROMPT_MIN_LENGTH:
+            raise ValueError(
+                f"Prompt must be at least {PROMPT_MIN_LENGTH} characters after trimming"
+            )
+        if len(v) > PROMPT_MAX_LENGTH:
+            raise ValueError(
+                f"Prompt must be at most {PROMPT_MAX_LENGTH} characters after trimming"
+            )
         return v
 
 
@@ -75,11 +83,6 @@ class GenerationResponse(BaseModel):
     completed_at: datetime | None
 
 
-class GenerationHistoryStatusEnum(str, Enum):
-    succeeded = "succeeded"
-    failed = "failed"
-
-
 class GenerationHistoryItem(BaseModel):
     id: str
     prompt_excerpt: str
@@ -89,7 +92,7 @@ class GenerationHistoryItem(BaseModel):
     width: int
     height: int
     logo_mode: LogoModeEnum
-    status: GenerationHistoryStatusEnum
+    status: GenerationStatusEnum
     image_url: str | None
     error_message: str | None
     created_at: datetime
@@ -111,7 +114,7 @@ class GenerationDetailResponse(BaseModel):
     width: int
     height: int
     logo_mode: LogoModeEnum
-    status: GenerationHistoryStatusEnum
+    status: GenerationStatusEnum
     provider_request_id: str | None
     image_url: str | None
     download_filename: str | None
