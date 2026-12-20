@@ -2,7 +2,8 @@ const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 
 // Build-time destination. Standalone does not re-read next.config at start, so
 // this must match the container default BACKEND_PORT (8000).
-const BACKEND_ORIGIN = 'http://127.0.0.1:8000';
+// PROTOTYPE: PROTOTYPE_BACKEND lets the video prototype borrow the running container's backend.
+const BACKEND_ORIGIN = process.env.PROTOTYPE_BACKEND || 'http://127.0.0.1:8000';
 const remotePatterns = [];
 
 if (supabaseUrl) {

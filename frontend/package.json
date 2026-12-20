@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prototype:video": "PROTOTYPE_BACKEND=http://127.0.0.1:3001/api NEXT_SERVER_API_URL=http://127.0.0.1:3001/api next dev -p 3000"
   },
   "dependencies": {
     "@clerk/nextjs": "6.39.6",

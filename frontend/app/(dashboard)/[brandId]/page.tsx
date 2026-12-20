@@ -1,7 +1,7 @@
 import { headers } from 'next/headers'
 import { notFound, redirect } from 'next/navigation'
 import { auth } from '@clerk/nextjs/server'
-import { GeneratorForm } from '@/components/generation/generator-form'
+import { VideoPrototype } from '@/components/generation/video-prototype'
 import type { Brand } from '@/types'
 
 async function getServerApiUrl(path: string) {
@@ -58,7 +58,8 @@ export default async function BrandGeneratorPage({
   const { brandId } = params
   const brand = await loadBrand(brandId)
   return (
-    <GeneratorForm
+    // PROTOTYPE: video variants (?variant=A|B|C, ?state=...). Never merge this branch.
+    <VideoPrototype
       brandId={brandId}
       brandName={brand.name}
       brandHasLogo={Boolean(brand.logo_url)}
