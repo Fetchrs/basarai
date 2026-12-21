@@ -22,14 +22,6 @@ PROFILE_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 _MISSING = object()
 
 
-@pytest.fixture
-def private_key(monkeypatch):
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    signing_key = SimpleNamespace(key=key.public_key())
-    monkeypatch.setattr(core_auth._jwks_client, "get_signing_key_from_jwt", lambda _t: signing_key)
-    return key
-
-
 @pytest.fixture(autouse=True)
 def profiles(monkeypatch):
     resolved = []

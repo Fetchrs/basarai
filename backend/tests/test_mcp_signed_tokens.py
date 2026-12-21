@@ -20,7 +20,6 @@ from tests.mcp_support import BASE_URL, agent_session
 from tests.test_mcp_auth import (  # noqa: F401  (pytest fixtures)
     PROFILE_ID,
     oauth_token,
-    private_key,
     profiles,
     web_session_token,
 )
