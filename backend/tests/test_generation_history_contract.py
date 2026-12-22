@@ -12,6 +12,8 @@ os.environ.setdefault("SUPABASE_SECRET_KEY", "test-secret-key")
 
 from fastapi import HTTPException  # noqa: E402
 
+from app.core.auth import User, get_current_user  # noqa: E402
+from app.models.generation import GenerateRequest  # noqa: E402
 from app.routers import generations  # noqa: E402
 from app.services.brands import OwnedBrand  # noqa: E402
 from tests.fakes import FakeStorageError  # noqa: E402
@@ -21,6 +23,7 @@ from app.routers.generations import (  # noqa: E402
     _build_history_item,
     _build_prompt_excerpt,
     _build_public_image_url,
+    _build_response,
     _decode_cursor,
     _encode_cursor,
 )
@@ -100,6 +103,7 @@ def test_decode_malformed_cursor_returns_400(label, bad_cursor):
 def _sample_row(**overrides):
     base = {
         "id": "00000000-0000-0000-0000-000000000001",
+        "kind": "image",
         "prompt": "A modern minimal office with natural light and desk plants",
         "provider": "openai",
         "model": "gpt-image-2",
@@ -114,9 +118,52 @@ def _sample_row(**overrides):
         "created_at": "2026-06-07T12:30:00Z",
         "completed_at": "2026-06-07T12:30:15Z",
         "provider_request_id": "req_abc",
+        "cost_estimate_usd": None,
     }
     base.update(overrides)
     return base
+
+
+def test_generation_responses_carry_kind_video_url_and_cost_estimate():
+    row = _sample_row()
+    for response in (
+        _build_response(row, "Test Brand"),
+        _build_history_item(row),
+        _build_detail_response(row, "Test Brand"),
+    ):
+        shown = response.model_dump(mode="json")
+        assert shown["kind"] == "image"
+        assert shown["video_url"] is None
+        assert shown["cost_estimate_usd"] is None
+
+
+def test_generation_options_list_preset_kinds_and_priced_video_lengths(client):
+    client.app.dependency_overrides[get_current_user] = lambda: User(id="user-alice", email="")
+    try:
+        response = client.get("/generation-options")
+    finally:
+        client.app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    options = response.json()
+    kinds = {p["id"]: p["kind"] for p in options["platform_presets"]}
+    assert kinds["instagram_post"] == "image"
+    assert kinds["youtube_video"] == "video"
+    assert len(kinds) == 22
+    assert options["video_lengths"] == [
+        {"seconds": 4, "cost_estimate_usd": 0.28},
+        {"seconds": 8, "cost_estimate_usd": 0.56},
+        {"seconds": 12, "cost_estimate_usd": 0.83},
+    ]
+
+
+def test_generation_options_need_a_signed_in_user(client):
+    assert client.get("/generation-options").status_code == 401
+
+
+def test_generate_request_refuses_a_video_preset():
+    with pytest.raises(ValueError):
+        GenerateRequest(prompt="A cosy café", provider="gemini", platform_preset="youtube_video")
 
 
 def test_build_history_item_succeeded_has_image_no_error():

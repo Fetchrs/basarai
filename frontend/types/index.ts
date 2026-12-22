@@ -105,7 +105,9 @@ export type Provider = 'openai' | 'gemini'
 export type LogoMode = 'none' | 'prompt' | 'watermark' | 'both'
 export type GenerationStatus = 'pending' | 'processing' | 'succeeded' | 'failed'
 
-export type PlatformPreset =
+export type GenerationKind = 'image' | 'video'
+
+export type ImagePreset =
   | 'instagram_post'
   | 'instagram_story'
   | 'instagram_reel_cover'
@@ -120,15 +122,29 @@ export type PlatformPreset =
   | 'youtube_thumbnail'
   | 'youtube_banner'
 
+export type VideoPreset =
+  | 'instagram_reel'
+  | 'instagram_story_video'
+  | 'tiktok_video'
+  | 'youtube_short'
+  | 'facebook_story_video'
+  | 'youtube_video'
+  | 'facebook_video'
+  | 'linkedin_video'
+  | 'x_video'
+
+export type PlatformPreset = ImagePreset | VideoPreset
+
 export interface GenerateRequest {
   prompt: string
   provider: Provider
-  platform_preset: PlatformPreset
+  platform_preset: ImagePreset
   logo_mode: LogoMode
 }
 
 export interface GenerationResponse {
   id: string
+  kind: GenerationKind
   prompt: string
   provider: Provider
   model: string
@@ -138,6 +154,8 @@ export interface GenerationResponse {
   logo_mode: LogoMode
   status: GenerationStatus
   image_url: string | null
+  video_url: string | null
+  cost_estimate_usd: number | null
   download_filename: string | null
   error_code: string | null
   error_message: string | null
@@ -147,6 +165,7 @@ export interface GenerationResponse {
 
 export interface GenerationHistoryItem {
   id: string
+  kind: GenerationKind
   prompt_excerpt: string
   provider: Provider
   model: string
@@ -156,6 +175,8 @@ export interface GenerationHistoryItem {
   logo_mode: LogoMode
   status: GenerationStatus
   image_url: string | null
+  video_url: string | null
+  cost_estimate_usd: number | null
   error_message: string | null
   created_at: string
   completed_at: string | null

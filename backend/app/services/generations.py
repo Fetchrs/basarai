@@ -46,7 +46,7 @@ from app.services.errors import (
     parse_input,
 )
 from app.services.postprocess import resize_to_preset
-from app.services.presets import MODEL_FOR_PROVIDER, PLATFORM_PRESETS, PRESET_TO_ASPECT_RATIO
+from app.services.presets import MODEL_FOR_PROVIDER, PLATFORM_PRESETS
 from app.services.prompt_composer import build_platform_context, compose_full_prompt
 from app.services.providers.base import ProviderError, ProviderResult
 from app.services.providers.gemini_image import gemini_generate
@@ -169,7 +169,7 @@ def _insert_pending(client: Client, brand_id: str, body: GenerateRequest) -> dic
     The database function counts and inserts under a per-owner lock, so parallel
     starts cannot slip past the limit. Stuck rows (see STUCK_AFTER) don't count.
     """
-    width, height, _label = PLATFORM_PRESETS[body.platform_preset.value]
+    preset = PLATFORM_PRESETS[body.platform_preset.value]
     stuck_before = datetime.now(timezone.utc) - STUCK_AFTER
     rows = (
         client.rpc(
@@ -181,8 +181,8 @@ def _insert_pending(client: Client, brand_id: str, body: GenerateRequest) -> dic
                 "p_provider": body.provider.value,
                 "p_model": MODEL_FOR_PROVIDER[body.provider.value],
                 "p_platform_preset": body.platform_preset.value,
-                "p_width": width,
-                "p_height": height,
+                "p_width": preset.width,
+                "p_height": preset.height,
                 "p_logo_mode": body.logo_mode.value,
                 "p_limit": IN_PROGRESS_LIMIT,
                 "p_stuck_before": stuck_before.isoformat(),
@@ -250,7 +250,7 @@ def _claim(client: Client, brand: OwnedBrand, row: dict, active_key: dict) -> di
 
     preset = row["platform_preset"]
     width, height = row["width"], row["height"]
-    aspect_ratio = PRESET_TO_ASPECT_RATIO[preset]
+    aspect_ratio = PLATFORM_PRESETS[preset].aspect_ratio
     full_prompt = compose_full_prompt(
         user_prompt=row["prompt"],
         brand_context=brand_kits.prompt_context(client, brand),
@@ -397,13 +397,14 @@ def image_url(image_path: str | None) -> str | None:
     return public_url(image_path) if image_path else None
 
 
-def with_image_url(row: dict) -> dict:
-    """The row as adapters shape it: its stored image as `image_url`.
+def with_media_urls(row: dict) -> dict:
+    """The row as adapters shape it: its stored image as `image_url`, and `video_url`,
+    which stays None until Basar can store videos.
 
     The response models take the fields they need and drop the rest, the
     storage path included.
     """
-    return {**row, "image_url": image_url(row.get("image_path"))}
+    return {**row, "image_url": image_url(row.get("image_path")), "video_url": None}
 
 
 def read_image(client: Client, row: dict) -> bytes:

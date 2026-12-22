@@ -1,32 +1,70 @@
 from datetime import datetime, timezone
 
+from app.models.generation import ImagePresetEnum, VideoPresetEnum
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
     PLATFORM_PRESETS,
-    PRESET_TO_ASPECT_RATIO,
     build_download_filename,
     sanitize_brand_name,
 )
 
 
-def test_presets_has_exactly_13_entries():
-    assert len(PLATFORM_PRESETS) == 13
+def _presets_of(kind: str) -> dict[str, tuple[int, int]]:
+    return {
+        preset_id: (preset.width, preset.height)
+        for preset_id, preset in PLATFORM_PRESETS.items()
+        if preset.kind == kind
+    }
+
+
+def test_the_13_image_presets_keep_their_sizes():
+    assert _presets_of("image") == {
+        "instagram_post": (1080, 1080),
+        "instagram_story": (1080, 1920),
+        "instagram_reel_cover": (1080, 1920),
+        "facebook_post": (1200, 630),
+        "facebook_cover": (820, 312),
+        "facebook_story": (1080, 1920),
+        "twitter_post": (1200, 675),
+        "twitter_header": (1500, 500),
+        "linkedin_post": (1200, 627),
+        "linkedin_banner": (1584, 396),
+        "tiktok_video_cover": (1080, 1920),
+        "youtube_thumbnail": (1280, 720),
+        "youtube_banner": (2560, 1440),
+    }
+
+
+def test_the_9_video_presets_are_720p_vertical_or_landscape():
+    vertical, landscape = (720, 1280), (1280, 720)
+    assert _presets_of("video") == {
+        "instagram_reel": vertical,
+        "instagram_story_video": vertical,
+        "tiktok_video": vertical,
+        "youtube_short": vertical,
+        "facebook_story_video": vertical,
+        "youtube_video": landscape,
+        "facebook_video": landscape,
+        "linkedin_video": landscape,
+        "x_video": landscape,
+    }
+
+
+def test_the_request_enums_split_the_platform_presets_by_kind():
+    assert {p.value for p in ImagePresetEnum} == set(_presets_of("image"))
+    assert {p.value for p in VideoPresetEnum} == set(_presets_of("video"))
 
 
 def test_presets_dimensions_within_db_bounds():
-    for key, (w, h, _label) in PLATFORM_PRESETS.items():
-        assert 256 <= w <= 4096, f"{key} width out of range"
-        assert 256 <= h <= 4096, f"{key} height out of range"
+    for key, preset in PLATFORM_PRESETS.items():
+        assert 256 <= preset.width <= 4096, f"{key} width out of range"
+        assert 256 <= preset.height <= 4096, f"{key} height out of range"
 
 
-def test_every_preset_has_an_aspect_ratio():
-    assert set(PLATFORM_PRESETS.keys()) == set(PRESET_TO_ASPECT_RATIO.keys())
-
-
-def test_aspect_ratios_are_from_supported_set():
-    supported = {"1:1", "9:16", "16:9"}
-    for ratio in PRESET_TO_ASPECT_RATIO.values():
-        assert ratio in supported
+def test_aspect_ratios_are_from_the_set_each_kind_supports():
+    supported = {"image": {"1:1", "9:16", "16:9"}, "video": {"9:16", "16:9"}}
+    for key, preset in PLATFORM_PRESETS.items():
+        assert preset.aspect_ratio in supported[preset.kind], key
 
 
 def test_model_for_provider():

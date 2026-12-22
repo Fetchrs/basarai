@@ -3,6 +3,7 @@
 import base64
 import io
 import threading
+from collections import Counter
 
 import anyio
 import pytest
@@ -77,6 +78,66 @@ async def test_generation_options_offer_only_platform_presets_the_database_accep
     assert presets["instagram_story"]["width"] == 1080
     assert presets["instagram_story"]["height"] == 1920
     assert set(presets) <= database_platform_presets()
+
+
+@pytest.mark.asyncio
+async def test_generation_options_give_each_platform_preset_a_kind_and_price_video_lengths(db):
+    async with connect_agent(db, ALICE) as agent:
+        result = await agent.call_tool("list_generation_options", {})
+
+    options = result.structuredContent
+    presets = {p["id"]: p for p in options["platform_presets"]}
+    assert Counter(p["kind"] for p in presets.values()) == {"image": 13, "video": 9}
+    assert presets["instagram_story"]["kind"] == "image"
+    assert presets["instagram_reel"] == {
+        "id": "instagram_reel",
+        "label": "Instagram Reel",
+        "kind": "video",
+        "width": 720,
+        "height": 1280,
+    }
+    assert options["video_lengths"] == [
+        {"seconds": 4, "cost_estimate_usd": 0.28},
+        {"seconds": 8, "cost_estimate_usd": 0.56},
+        {"seconds": 12, "cost_estimate_usd": 0.83},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_generate_image_accepts_only_image_presets(db, brand, runtime):
+    async with connect_agent(db, ALICE, runtime) as agent:
+        tools = {tool.name: tool for tool in (await agent.list_tools()).tools}
+        result = await agent.call_tool(
+            "generate_image", _generate_args(brand, platform_preset="instagram_reel")
+        )
+
+    listed = tools["generate_image"].inputSchema["$defs"]["ImagePresetEnum"]["enum"]
+    assert len(listed) == 13
+    assert "instagram_reel" not in listed
+    assert result.isError
+    assert db.rows("generations") == []
+
+
+@pytest.mark.asyncio
+async def test_every_tool_that_returns_a_generation_gives_its_kind_video_url_and_cost_estimate(
+    db, brand, runtime, background
+):
+    async with connect_agent(db, ALICE, runtime) as agent:
+        started = await agent.call_tool("generate_image", _generate_args(brand))
+        await background.run_all()
+        read = await agent.call_tool(
+            "get_generation", {"generation_id": started.structuredContent["id"]}
+        )
+        listed = await agent.call_tool("list_generations", {"brand_id": brand["id"]})
+
+    for generation in (
+        started.structuredContent,
+        read.structuredContent,
+        listed.structuredContent["generations"][0],
+    ):
+        assert generation["kind"] == "image"
+        assert generation["video_url"] is None
+        assert generation["cost_estimate_usd"] is None
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,7 @@
 
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { PLATFORM_PRESETS, PRESETS_BY_PLATFORM } from '@/lib/presets'
-import type { GenerationStatus, PlatformPreset } from '@/types'
+import type { GenerationStatus } from '@/types'
 
 const STATUS_OPTIONS: { value: GenerationStatus; label: string }[] = [
   { value: 'pending', label: 'Pending' },
@@ -65,7 +65,7 @@ export function HistoryFilters({
           <optgroup key={platform} label={platform}>
             {presets.map((id) => (
               <option key={id} value={id}>
-                {PLATFORM_PRESETS[id as PlatformPreset].label}
+                {PLATFORM_PRESETS[id].label}
               </option>
             ))}
           </optgroup>

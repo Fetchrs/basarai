@@ -42,6 +42,7 @@ def create_app(mcp_server: FastMCP | None = None) -> FastAPI:
     app.include_router(keys.router)
     app.include_router(kit.router)
     app.include_router(generations.router)
+    app.include_router(generations.options_router)
 
     app.add_exception_handler(HTTPException, http_exception_handler)
     app.add_exception_handler(RequestValidationError, request_validation_exception_handler)

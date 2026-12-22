@@ -24,7 +24,12 @@ class GenerationStatusEnum(str, Enum):
     failed = "failed"
 
 
-class PlatformPresetEnum(str, Enum):
+class GenerationKindEnum(str, Enum):
+    image = "image"
+    video = "video"
+
+
+class ImagePresetEnum(str, Enum):
     instagram_post = "instagram_post"
     instagram_story = "instagram_story"
     instagram_reel_cover = "instagram_reel_cover"
@@ -40,6 +45,46 @@ class PlatformPresetEnum(str, Enum):
     youtube_banner = "youtube_banner"
 
 
+class VideoPresetEnum(str, Enum):
+    instagram_reel = "instagram_reel"
+    instagram_story_video = "instagram_story_video"
+    tiktok_video = "tiktok_video"
+    youtube_short = "youtube_short"
+    facebook_story_video = "facebook_story_video"
+    youtube_video = "youtube_video"
+    facebook_video = "facebook_video"
+    linkedin_video = "linkedin_video"
+    x_video = "x_video"
+
+
+AnyPresetEnum = ImagePresetEnum | VideoPresetEnum
+
+
+class Choice(BaseModel):
+    """One accepted value, as `id`, with a label to show people."""
+
+    id: str
+    label: str
+
+
+class PlatformPresetChoice(Choice):
+    kind: GenerationKindEnum
+    width: int
+    height: int
+
+
+class VideoLengthChoice(BaseModel):
+    seconds: int
+    cost_estimate_usd: float
+
+
+class GenerationOptions(BaseModel):
+    providers: list[Choice]
+    platform_presets: list[PlatformPresetChoice]
+    logo_modes: list[Choice]
+    video_lengths: list[VideoLengthChoice]
+
+
 PROMPT_MIN_LENGTH = 3
 PROMPT_MAX_LENGTH = 4000
 
@@ -47,7 +92,7 @@ PROMPT_MAX_LENGTH = 4000
 class GenerateRequest(BaseModel):
     prompt: str = Field(..., min_length=PROMPT_MIN_LENGTH, max_length=PROMPT_MAX_LENGTH)
     provider: ProviderEnum
-    platform_preset: PlatformPresetEnum
+    platform_preset: ImagePresetEnum
     logo_mode: LogoModeEnum = LogoModeEnum.none
 
     @field_validator("prompt")
@@ -67,15 +112,18 @@ class GenerateRequest(BaseModel):
 
 class GenerationResponse(BaseModel):
     id: str
+    kind: GenerationKindEnum
     prompt: str
     provider: ProviderEnum
     model: str
-    platform_preset: PlatformPresetEnum
+    platform_preset: AnyPresetEnum
     width: int
     height: int
     logo_mode: LogoModeEnum
     status: GenerationStatusEnum
     image_url: str | None
+    video_url: str | None
+    cost_estimate_usd: float | None
     download_filename: str | None
     error_code: str | None
     error_message: str | None
@@ -85,15 +133,18 @@ class GenerationResponse(BaseModel):
 
 class GenerationHistoryItem(BaseModel):
     id: str
+    kind: GenerationKindEnum
     prompt_excerpt: str
     provider: ProviderEnum
     model: str
-    platform_preset: PlatformPresetEnum
+    platform_preset: AnyPresetEnum
     width: int
     height: int
     logo_mode: LogoModeEnum
     status: GenerationStatusEnum
     image_url: str | None
+    video_url: str | None
+    cost_estimate_usd: float | None
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None
@@ -107,16 +158,19 @@ class GenerationHistoryPage(BaseModel):
 
 class GenerationDetailResponse(BaseModel):
     id: str
+    kind: GenerationKindEnum
     prompt: str
     provider: ProviderEnum
     model: str
-    platform_preset: PlatformPresetEnum
+    platform_preset: AnyPresetEnum
     width: int
     height: int
     logo_mode: LogoModeEnum
     status: GenerationStatusEnum
     provider_request_id: str | None
     image_url: str | None
+    video_url: str | None
+    cost_estimate_usd: float | None
     download_filename: str | None
     error_code: str | None
     error_message: str | None

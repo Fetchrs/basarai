@@ -16,14 +16,17 @@ from app.mcp_server.auth import call_service
 from app.models.generation import (
     PROMPT_MAX_LENGTH,
     PROMPT_MIN_LENGTH,
+    AnyPresetEnum,
+    GenerationKindEnum,
+    GenerationOptions,
     GenerationStatusEnum,
+    ImagePresetEnum,
     LogoModeEnum,
-    PlatformPresetEnum,
     ProviderEnum,
 )
 from app.services import brands, generations
 from app.services.postprocess import shrink_to_fit
-from app.services.presets import PLATFORM_PRESETS
+from app.services.presets import generation_options
 
 logger = logging.getLogger(__name__)
 
@@ -46,44 +49,26 @@ class GenerationRuntime:
     poll_interval_seconds: float = 1.0
 
 
-class Choice(BaseModel):
-    """One value generate_image accepts, as `id`, with a label to show people."""
-
-    id: str
-    label: str
-
-
-class PlatformPresetChoice(Choice):
-    width: int
-    height: int
-
-
-class GenerationOptions(BaseModel):
-    providers: list[Choice]
-    platform_presets: list[PlatformPresetChoice]
-    logo_modes: list[Choice]
-
-
-_PROVIDER_LABELS = {ProviderEnum.openai: "OpenAI", ProviderEnum.gemini: "Gemini"}
-_LOGO_MODE_LABELS = {
-    LogoModeEnum.none: "Leave the Logo out",
-    LogoModeEnum.prompt: "Describe the Logo in the prompt",
-    LogoModeEnum.watermark: "Stamp the Logo on as a watermark",
-    LogoModeEnum.both: "Describe the Logo in the prompt and stamp it on",
-}
-
-
 class GenerationOut(BaseModel):
     id: str
     brand_id: str
+    kind: GenerationKindEnum
     status: GenerationStatusEnum
     prompt: str
     provider: ProviderEnum
-    platform_preset: PlatformPresetEnum
+    platform_preset: AnyPresetEnum
     width: int
     height: int
     logo_mode: LogoModeEnum
-    image_url: str | None = Field(description="Public URL of the image once succeeded.")
+    image_url: str | None = Field(
+        description="Public URL of the image once succeeded; null for a video."
+    )
+    video_url: str | None = Field(
+        description="Public URL of the video once succeeded; null for an image."
+    )
+    cost_estimate_usd: float | None = Field(
+        description="What a video is expected to cost on the User's Gemini bill; null for an image."
+    )
     error_code: str | None = Field(description="Why a failed Generation failed.")
     error_message: str | None
     created_at: datetime
@@ -105,20 +90,16 @@ class DeletedGeneration(BaseModel):
 def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
     @mcp.tool()
     async def list_generation_options() -> GenerationOptions:
-        """List the values generate_image accepts: Providers, Platform Presets (each
-        with its size in pixels) and Logo Modes.
+        """List the values Generations accept: Providers, Platform Presets (each with
+        its kind, image or video, and its size in pixels), Logo Modes and video lengths.
 
+        generate_image takes only Platform Presets of kind image; no tool makes videos
+        yet. Each video length comes with its Cost Estimate, billed by Gemini to the
+        User's own account, never by Basar.
         A Provider works only for a Brand with an active Provider Key for it.
         The watermark and both Logo Modes need a Brand with a Logo.
         """
-        return GenerationOptions(
-            providers=[Choice(id=p.value, label=_PROVIDER_LABELS[p]) for p in ProviderEnum],
-            platform_presets=[
-                PlatformPresetChoice(id=preset_id, label=label, width=width, height=height)
-                for preset_id, (width, height, label) in PLATFORM_PRESETS.items()
-            ],
-            logo_modes=[Choice(id=m.value, label=_LOGO_MODE_LABELS[m]) for m in LogoModeEnum],
-        )
+        return generation_options()
 
     @mcp.tool(
         description=(
@@ -142,7 +123,7 @@ def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
             ),
         ],
         provider: ProviderEnum,
-        platform_preset: PlatformPresetEnum,
+        platform_preset: ImagePresetEnum,
         logo_mode: LogoModeEnum = LogoModeEnum.none,
     ) -> GenerationOut:
         def start(db, user) -> Awaitable[dict]:
@@ -233,7 +214,7 @@ def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
 
 
 def _generation_out(row: dict) -> GenerationOut:
-    return GenerationOut.model_validate(generations.with_image_url(row))
+    return GenerationOut.model_validate(generations.with_media_urls(row))
 
 
 async def _generation_result(row: dict) -> types.CallToolResult:
