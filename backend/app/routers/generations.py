@@ -10,6 +10,7 @@ from app.models.generation import (
     GenerationDetailResponse,
     GenerationHistoryItem,
     GenerationHistoryPage,
+    GenerationOptions,
     GenerationResponse,
     GenerationStatusEnum,
 )
@@ -22,6 +23,8 @@ from app.services.generations import HISTORY_PAGE_SIZE
 from app.services.presets import build_download_filename
 
 router = APIRouter(prefix="/brands/{brand_id}", tags=["generations"])
+# The options are the same for every Brand, so they sit outside the Brand's path.
+options_router = APIRouter(prefix="/generation-options", tags=["generations"])
 
 
 # Cursor helpers stay importable here for the web contract tests.
@@ -47,7 +50,7 @@ def _derive_download_filename(image_url: str | None, row: dict, brand_name: str)
 
 
 def _build_response(row: dict, brand_name: str) -> GenerationResponse:
-    shown = generation_service.with_image_url(row)
+    shown = generation_service.with_media_urls(row)
     return GenerationResponse.model_validate(
         {**shown, "download_filename": _derive_download_filename(shown["image_url"], row, brand_name)}
     )
@@ -69,7 +72,7 @@ def _build_history_item(row: dict) -> GenerationHistoryItem:
     failed = row.get("status") == GenerationStatusEnum.failed.value
     return GenerationHistoryItem.model_validate(
         {
-            **generation_service.with_image_url(row),
+            **generation_service.with_media_urls(row),
             "prompt_excerpt": _build_prompt_excerpt(row["prompt"]),
             "error_message": row.get("error_message") if failed else None,
         }
@@ -77,10 +80,17 @@ def _build_history_item(row: dict) -> GenerationHistoryItem:
 
 
 def _build_detail_response(row: dict, brand_name: str) -> GenerationDetailResponse:
-    shown = generation_service.with_image_url(row)
+    shown = generation_service.with_media_urls(row)
     return GenerationDetailResponse.model_validate(
         {**shown, "download_filename": _derive_download_filename(shown["image_url"], row, brand_name)}
     )
+
+
+@options_router.get(
+    "", response_model=GenerationOptions, dependencies=[Depends(get_current_user)]
+)
+async def list_generation_options() -> GenerationOptions:
+    return generation_service.generation_options()
 
 
 @router.post("/generate", response_model=GenerationResponse)

@@ -1,37 +1,69 @@
 import re
 import unicodedata
 from datetime import datetime, timezone
+from typing import NamedTuple
 
-PLATFORM_PRESETS: dict[str, tuple[int, int, str]] = {
-    "instagram_post":       (1080, 1080, "Instagram Post"),
-    "instagram_story":      (1080, 1920, "Instagram Story"),
-    "instagram_reel_cover": (1080, 1920, "Instagram Reel Cover"),
-    "facebook_post":        (1200,  630, "Facebook Post"),
-    "facebook_cover":       ( 820,  312, "Facebook Cover"),
-    "facebook_story":       (1080, 1920, "Facebook Story"),
-    "twitter_post":         (1200,  675, "Twitter Post"),
-    "twitter_header":       (1500,  500, "Twitter Header"),
-    "linkedin_post":        (1200,  627, "LinkedIn Post"),
-    "linkedin_banner":      (1584,  396, "LinkedIn Banner"),
-    "tiktok_video_cover":   (1080, 1920, "TikTok Video Cover"),
-    "youtube_thumbnail":    (1280,  720, "YouTube Thumbnail"),
-    "youtube_banner":       (2560, 1440, "YouTube Banner"),
+from app.models.generation import GenerationKindEnum
+
+
+class PresetSpec(NamedTuple):
+    width: int
+    height: int
+    label: str
+    kind: GenerationKindEnum
+
+
+# Each Platform Preset is for images or for videos, never both; the database check
+# chk_generations_preset_kind lists the video ones. The two video Stories end in
+# `_video` because the image Stories already have the plain ids.
+PLATFORM_PRESETS: dict[str, PresetSpec] = {
+    "instagram_post":        PresetSpec(1080, 1080, "Instagram Post", GenerationKindEnum.image),
+    "instagram_story":       PresetSpec(1080, 1920, "Instagram Story", GenerationKindEnum.image),
+    "instagram_reel_cover":  PresetSpec(1080, 1920, "Instagram Reel Cover", GenerationKindEnum.image),
+    "facebook_post":         PresetSpec(1200,  630, "Facebook Post", GenerationKindEnum.image),
+    "facebook_cover":        PresetSpec( 820,  312, "Facebook Cover", GenerationKindEnum.image),
+    "facebook_story":        PresetSpec(1080, 1920, "Facebook Story", GenerationKindEnum.image),
+    "twitter_post":          PresetSpec(1200,  675, "Twitter Post", GenerationKindEnum.image),
+    "twitter_header":        PresetSpec(1500,  500, "Twitter Header", GenerationKindEnum.image),
+    "linkedin_post":         PresetSpec(1200,  627, "LinkedIn Post", GenerationKindEnum.image),
+    "linkedin_banner":       PresetSpec(1584,  396, "LinkedIn Banner", GenerationKindEnum.image),
+    "tiktok_video_cover":    PresetSpec(1080, 1920, "TikTok Video Cover", GenerationKindEnum.image),
+    "youtube_thumbnail":     PresetSpec(1280,  720, "YouTube Thumbnail", GenerationKindEnum.image),
+    "youtube_banner":        PresetSpec(2560, 1440, "YouTube Banner", GenerationKindEnum.image),
+    "instagram_reel":        PresetSpec( 720, 1280, "Instagram Reel", GenerationKindEnum.video),
+    "instagram_story_video": PresetSpec( 720, 1280, "Instagram Story", GenerationKindEnum.video),
+    "tiktok_video":          PresetSpec( 720, 1280, "TikTok Video", GenerationKindEnum.video),
+    "youtube_short":         PresetSpec( 720, 1280, "YouTube Short", GenerationKindEnum.video),
+    "facebook_story_video":  PresetSpec( 720, 1280, "Facebook Story", GenerationKindEnum.video),
+    "youtube_video":         PresetSpec(1280,  720, "YouTube Video", GenerationKindEnum.video),
+    "facebook_video":        PresetSpec(1280,  720, "Facebook Video", GenerationKindEnum.video),
+    "linkedin_video":        PresetSpec(1280,  720, "LinkedIn Video", GenerationKindEnum.video),
+    "x_video":               PresetSpec(1280,  720, "X Video", GenerationKindEnum.video),
 }
 
 PRESET_TO_ASPECT_RATIO: dict[str, str] = {
-    "instagram_post":       "1:1",
-    "instagram_story":      "9:16",
-    "instagram_reel_cover": "9:16",
-    "facebook_story":       "9:16",
-    "tiktok_video_cover":   "9:16",
-    "facebook_post":        "16:9",
-    "twitter_post":         "16:9",
-    "linkedin_post":        "16:9",
-    "youtube_thumbnail":    "16:9",
-    "twitter_header":       "16:9",
-    "facebook_cover":       "16:9",
-    "linkedin_banner":      "16:9",
-    "youtube_banner":       "16:9",
+    "instagram_post":        "1:1",
+    "instagram_story":       "9:16",
+    "instagram_reel_cover":  "9:16",
+    "facebook_story":        "9:16",
+    "tiktok_video_cover":    "9:16",
+    "facebook_post":         "16:9",
+    "twitter_post":          "16:9",
+    "linkedin_post":         "16:9",
+    "youtube_thumbnail":     "16:9",
+    "twitter_header":        "16:9",
+    "facebook_cover":        "16:9",
+    "linkedin_banner":       "16:9",
+    "youtube_banner":        "16:9",
+    "instagram_reel":        "9:16",
+    "instagram_story_video": "9:16",
+    "tiktok_video":          "9:16",
+    "youtube_short":         "9:16",
+    "facebook_story_video":  "9:16",
+    "youtube_video":         "16:9",
+    "facebook_video":        "16:9",
+    "linkedin_video":        "16:9",
+    "x_video":               "16:9",
 }
 
 MODEL_FOR_PROVIDER: dict[str, str] = {
@@ -39,7 +71,18 @@ MODEL_FOR_PROVIDER: dict[str, str] = {
     "gemini": "gemini-3-pro-image-preview",
 }
 
+# The model and its price change together: Google bills $12 per 1M video output
+# tokens, and a 720p clip is 5,792 tokens a second.
+VIDEO_MODEL = "gemini-omni-1.2-flash"
+VIDEO_PRICE_PER_SECOND_USD = 0.0695
+VIDEO_LENGTHS_SECONDS = (4, 8, 12)
+
 _HYPHEN_RUNS = re.compile(r"-+")
+
+
+def video_cost_estimate_usd(length_seconds: int) -> float:
+    """The Cost Estimate of one video: what it should add to the User's Gemini bill."""
+    return round(length_seconds * VIDEO_PRICE_PER_SECOND_USD, 2)
 
 
 def _is_name_char(char: str) -> bool:

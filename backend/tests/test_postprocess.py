@@ -41,12 +41,14 @@ def test_resize_tiny_source_upscales():
     assert out.size == (1080, 1080)
 
 
-def test_resize_every_preset_reaches_exact_dimensions():
+def test_resize_every_image_preset_reaches_exact_dimensions():
     src = _make_image(1024, 1024)
-    for key, (target_w, target_h, _label) in PLATFORM_PRESETS.items():
-        result = resize_to_preset(src, target_w, target_h)
+    for key, preset in PLATFORM_PRESETS.items():
+        if preset.kind != "image":
+            continue
+        result = resize_to_preset(src, preset.width, preset.height)
         out = Image.open(io.BytesIO(result))
-        assert out.size == (target_w, target_h), f"{key} produced {out.size}"
+        assert out.size == (preset.width, preset.height), f"{key} produced {out.size}"
 
 
 def test_resize_output_is_png():

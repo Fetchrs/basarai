@@ -53,11 +53,27 @@ def provider_raising(error: Exception):
     return call
 
 
-# Columns a real insert returns as NULL when the payload leaves them out.
-_NULLABLE_COLUMNS = {
-    "generations": dict.fromkeys(
-        ("provider_request_id", "image_path", "error_code", "error_message", "completed_at")
-    ),
+# Columns a real insert fills with their default when the payload leaves them out.
+_COLUMN_DEFAULTS = {
+    "generations": {
+        **dict.fromkeys(
+            (
+                "provider_request_id",
+                "image_path",
+                "error_code",
+                "error_message",
+                "completed_at",
+                "length_seconds",
+                "start_image_generation_id",
+                "cost_estimate_usd",
+                "video_path",
+                "poster_path",
+                "sent_at",
+            )
+        ),
+        "kind": "image",
+        "warnings": [],
+    },
 }
 
 
@@ -228,7 +244,7 @@ class _Query:
             "id": str(uuid4()),
             "created_at": _now(),
             "updated_at": _now(),
-            **_NULLABLE_COLUMNS.get(self.table, {}),
+            **_COLUMN_DEFAULTS.get(self.table, {}),
             **self.payload,
         }
         self.store.check_unique(self.table, row)
@@ -289,7 +305,7 @@ class _Rpc:
             if len(in_progress) >= p["p_limit"]:
                 return []
             row = {
-                **_NULLABLE_COLUMNS["generations"],
+                **_COLUMN_DEFAULTS["generations"],
                 "id": p["p_id"],
                 "brand_id": p["p_brand_id"],
                 "prompt": p["p_prompt"],
@@ -370,6 +386,7 @@ class FakeSupabase:
     def add_generation(self, brand_id: str, **overrides) -> dict:
         gen_id = overrides.pop("id", str(uuid4()))
         row = {
+            **_COLUMN_DEFAULTS["generations"],
             "id": gen_id,
             "brand_id": brand_id,
             "prompt": "A cosy café at dawn",

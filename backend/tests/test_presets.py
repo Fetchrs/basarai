@@ -1,22 +1,63 @@
 from datetime import datetime, timezone
 
+import pytest
+
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
     PLATFORM_PRESETS,
     PRESET_TO_ASPECT_RATIO,
     build_download_filename,
     sanitize_brand_name,
+    video_cost_estimate_usd,
 )
 
 
-def test_presets_has_exactly_13_entries():
-    assert len(PLATFORM_PRESETS) == 13
+def _presets_of_kind(kind: str) -> dict:
+    return {key: preset for key, preset in PLATFORM_PRESETS.items() if preset.kind == kind}
+
+
+def test_the_13_image_presets_are_unchanged():
+    sizes = {key: (p.width, p.height) for key, p in _presets_of_kind("image").items()}
+    assert sizes == {
+        "instagram_post": (1080, 1080),
+        "instagram_story": (1080, 1920),
+        "instagram_reel_cover": (1080, 1920),
+        "facebook_post": (1200, 630),
+        "facebook_cover": (820, 312),
+        "facebook_story": (1080, 1920),
+        "twitter_post": (1200, 675),
+        "twitter_header": (1500, 500),
+        "linkedin_post": (1200, 627),
+        "linkedin_banner": (1584, 396),
+        "tiktok_video_cover": (1080, 1920),
+        "youtube_thumbnail": (1280, 720),
+        "youtube_banner": (2560, 1440),
+    }
+
+
+def test_the_9_video_presets_are_720p_vertical_or_landscape():
+    presets = {
+        p.label: (p.width, p.height, PRESET_TO_ASPECT_RATIO[key])
+        for key, p in _presets_of_kind("video").items()
+    }
+    vertical, landscape = (720, 1280, "9:16"), (1280, 720, "16:9")
+    assert presets == {
+        "Instagram Reel": vertical,
+        "Instagram Story": vertical,
+        "TikTok Video": vertical,
+        "YouTube Short": vertical,
+        "Facebook Story": vertical,
+        "YouTube Video": landscape,
+        "Facebook Video": landscape,
+        "LinkedIn Video": landscape,
+        "X Video": landscape,
+    }
 
 
 def test_presets_dimensions_within_db_bounds():
-    for key, (w, h, _label) in PLATFORM_PRESETS.items():
-        assert 256 <= w <= 4096, f"{key} width out of range"
-        assert 256 <= h <= 4096, f"{key} height out of range"
+    for key, preset in PLATFORM_PRESETS.items():
+        assert 256 <= preset.width <= 4096, f"{key} width out of range"
+        assert 256 <= preset.height <= 4096, f"{key} height out of range"
 
 
 def test_every_preset_has_an_aspect_ratio():
@@ -34,6 +75,11 @@ def test_model_for_provider():
         "openai": "gpt-image-2",
         "gemini": "gemini-3-pro-image-preview",
     }
+
+
+@pytest.mark.parametrize(("seconds", "usd"), [(4, 0.28), (8, 0.56), (12, 0.83)])
+def test_video_cost_estimate_per_length(seconds, usd):
+    assert video_cost_estimate_usd(seconds) == usd
 
 
 def test_sanitize_brand_name_simple():
