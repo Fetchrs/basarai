@@ -27,10 +27,14 @@ from app.core.auth import User
 from app.core.supabase import public_url
 from app.core.vault import read_secret
 from app.models.generation import (
+    Choice,
     GenerateRequest,
+    GenerationOptions,
     GenerationStatusEnum,
     LogoModeEnum,
+    PlatformPresetChoice,
     ProviderEnum,
+    VideoLengthChoice,
 )
 from app.services.error_mapping import classify_provider_error
 from app.services import brand_kits, brands
@@ -46,7 +50,13 @@ from app.services.errors import (
     parse_input,
 )
 from app.services.postprocess import resize_to_preset
-from app.services.presets import MODEL_FOR_PROVIDER, PLATFORM_PRESETS, PRESET_TO_ASPECT_RATIO
+from app.services.presets import (
+    MODEL_FOR_PROVIDER,
+    PLATFORM_PRESETS,
+    PRESET_TO_ASPECT_RATIO,
+    VIDEO_LENGTHS_SECONDS,
+    video_cost_estimate_usd,
+)
 from app.services.prompt_composer import build_platform_context, compose_full_prompt
 from app.services.providers.base import ProviderError, ProviderResult
 from app.services.providers.gemini_image import gemini_generate
@@ -70,6 +80,13 @@ STUCK_ERROR_MESSAGE = "This Generation stopped before it finished. Please try ag
 # How many Generations one User may have in progress at once, across all their Brands.
 IN_PROGRESS_LIMIT = 3
 
+_PROVIDER_LABELS = {ProviderEnum.openai: "OpenAI", ProviderEnum.gemini: "Gemini"}
+_LOGO_MODE_LABELS = {
+    LogoModeEnum.none: "Leave the Logo out",
+    LogoModeEnum.prompt: "Describe the Logo in the prompt",
+    LogoModeEnum.watermark: "Stamp the Logo on as a watermark",
+    LogoModeEnum.both: "Describe the Logo in the prompt and stamp it on",
+}
 _LOGO_STAMP_MODES = (LogoModeEnum.watermark, LogoModeEnum.both)
 
 
@@ -84,6 +101,24 @@ BackgroundRunner = Callable[[Coroutine[Any, Any, None]], None]
 
 # Strong references, so running Generations are not garbage-collected mid-flight.
 _background_tasks: set[asyncio.Task] = set()
+
+
+def generation_options() -> GenerationOptions:
+    """The values a Generation accepts, the same for every Brand."""
+    return GenerationOptions(
+        providers=[Choice(id=p.value, label=_PROVIDER_LABELS[p]) for p in ProviderEnum],
+        platform_presets=[
+            PlatformPresetChoice(id=preset_id, **preset._asdict())
+            for preset_id, preset in PLATFORM_PRESETS.items()
+        ],
+        logo_modes=[Choice(id=m.value, label=_LOGO_MODE_LABELS[m]) for m in LogoModeEnum],
+        video_lengths=[
+            VideoLengthChoice(
+                seconds=seconds, cost_estimate_usd=video_cost_estimate_usd(seconds)
+            )
+            for seconds in VIDEO_LENGTHS_SECONDS
+        ],
+    )
 
 
 async def call_provider(
@@ -169,7 +204,7 @@ def _insert_pending(client: Client, brand_id: str, body: GenerateRequest) -> dic
     The database function counts and inserts under a per-owner lock, so parallel
     starts cannot slip past the limit. Stuck rows (see STUCK_AFTER) don't count.
     """
-    width, height, _label = PLATFORM_PRESETS[body.platform_preset.value]
+    preset = PLATFORM_PRESETS[body.platform_preset.value]
     stuck_before = datetime.now(timezone.utc) - STUCK_AFTER
     rows = (
         client.rpc(
@@ -181,8 +216,8 @@ def _insert_pending(client: Client, brand_id: str, body: GenerateRequest) -> dic
                 "p_provider": body.provider.value,
                 "p_model": MODEL_FOR_PROVIDER[body.provider.value],
                 "p_platform_preset": body.platform_preset.value,
-                "p_width": width,
-                "p_height": height,
+                "p_width": preset.width,
+                "p_height": preset.height,
                 "p_logo_mode": body.logo_mode.value,
                 "p_limit": IN_PROGRESS_LIMIT,
                 "p_stuck_before": stuck_before.isoformat(),
@@ -397,13 +432,14 @@ def image_url(image_path: str | None) -> str | None:
     return public_url(image_path) if image_path else None
 
 
-def with_image_url(row: dict) -> dict:
+def with_media_urls(row: dict) -> dict:
     """The row as adapters shape it: its stored image as `image_url`.
 
-    The response models take the fields they need and drop the rest, the
-    storage path included.
+    `video_url` is always null until videos can be made and have a bucket to be
+    served from. The response models take the fields they need and drop the
+    rest, the storage paths included.
     """
-    return {**row, "image_url": image_url(row.get("image_path"))}
+    return {**row, "image_url": image_url(row.get("image_path")), "video_url": None}
 
 
 def read_image(client: Client, row: dict) -> bytes:

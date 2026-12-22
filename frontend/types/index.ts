@@ -105,6 +105,8 @@ export type Provider = 'openai' | 'gemini'
 export type LogoMode = 'none' | 'prompt' | 'watermark' | 'both'
 export type GenerationStatus = 'pending' | 'processing' | 'succeeded' | 'failed'
 
+export type GenerationKind = 'image' | 'video'
+
 export type PlatformPreset =
   | 'instagram_post'
   | 'instagram_story'
@@ -129,6 +131,7 @@ export interface GenerateRequest {
 
 export interface GenerationResponse {
   id: string
+  kind: GenerationKind
   prompt: string
   provider: Provider
   model: string
@@ -138,6 +141,8 @@ export interface GenerationResponse {
   logo_mode: LogoMode
   status: GenerationStatus
   image_url: string | null
+  video_url: string | null
+  cost_estimate_usd: number | null
   download_filename: string | null
   error_code: string | null
   error_message: string | null
@@ -147,6 +152,7 @@ export interface GenerationResponse {
 
 export interface GenerationHistoryItem {
   id: string
+  kind: GenerationKind
   prompt_excerpt: string
   provider: Provider
   model: string
@@ -156,6 +162,8 @@ export interface GenerationHistoryItem {
   logo_mode: LogoMode
   status: GenerationStatus
   image_url: string | null
+  video_url: string | null
+  cost_estimate_usd: number | null
   error_message: string | null
   created_at: string
   completed_at: string | null

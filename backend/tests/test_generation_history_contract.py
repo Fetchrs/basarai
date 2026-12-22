@@ -11,7 +11,10 @@ os.environ.setdefault("SUPABASE_URL", "http://127.0.0.1:54321")
 os.environ.setdefault("SUPABASE_SECRET_KEY", "test-secret-key")
 
 from fastapi import HTTPException  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 
+from app.core.auth import User, get_current_user  # noqa: E402
+from app.main import create_app  # noqa: E402
 from app.routers import generations  # noqa: E402
 from app.services.brands import OwnedBrand  # noqa: E402
 from tests.fakes import FakeStorageError  # noqa: E402
@@ -21,6 +24,7 @@ from app.routers.generations import (  # noqa: E402
     _build_history_item,
     _build_prompt_excerpt,
     _build_public_image_url,
+    _build_response,
     _decode_cursor,
     _encode_cursor,
 )
@@ -100,6 +104,7 @@ def test_decode_malformed_cursor_returns_400(label, bad_cursor):
 def _sample_row(**overrides):
     base = {
         "id": "00000000-0000-0000-0000-000000000001",
+        "kind": "image",
         "prompt": "A modern minimal office with natural light and desk plants",
         "provider": "openai",
         "model": "gpt-image-2",
@@ -109,6 +114,8 @@ def _sample_row(**overrides):
         "logo_mode": "none",
         "status": "succeeded",
         "image_path": "brands/aaa/generations/00000000-0000-0000-0000-000000000001.png",
+        "video_path": None,
+        "cost_estimate_usd": None,
         "error_code": None,
         "error_message": None,
         "created_at": "2026-06-07T12:30:00Z",
@@ -117,6 +124,57 @@ def _sample_row(**overrides):
     }
     base.update(overrides)
     return base
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        _build_history_item,
+        lambda row: _build_response(row, "Test Brand"),
+        lambda row: _build_detail_response(row, "Test Brand"),
+    ],
+    ids=["history", "generate", "detail"],
+)
+def test_every_web_response_says_an_image_generation_is_an_image(build):
+    response = build(_sample_row()).model_dump(mode="json")
+    assert response["kind"] == "image"
+    assert response["video_url"] is None
+    assert response["cost_estimate_usd"] is None
+
+
+def test_generation_options_list_preset_kinds_and_priced_video_lengths():
+    app = create_app()
+    app.dependency_overrides[get_current_user] = lambda: User(id="user-1", email="")
+
+    options = TestClient(app).get("/generation-options").json()
+
+    presets = {preset["id"]: preset for preset in options["platform_presets"]}
+    kinds = [preset["kind"] for preset in presets.values()]
+    assert (kinds.count("image"), kinds.count("video")) == (13, 9)
+    assert presets["instagram_story"]["kind"] == "image"
+    assert presets["youtube_video"]["kind"] == "video"
+    assert options["video_lengths"] == [
+        {"seconds": 4, "cost_estimate_usd": 0.28},
+        {"seconds": 8, "cost_estimate_usd": 0.56},
+        {"seconds": 12, "cost_estimate_usd": 0.83},
+    ]
+
+
+def test_generation_options_need_a_signed_in_user():
+    assert TestClient(create_app()).get("/generation-options").status_code in (401, 403)
+
+
+def test_web_generate_refuses_a_video_preset():
+    app = create_app()
+    app.dependency_overrides[get_current_user] = lambda: User(id="user-1", email="")
+
+    response = TestClient(app).post(
+        "/brands/10000000-0000-0000-0000-000000000001/generate",
+        json={"prompt": "A cosy café", "provider": "openai", "platform_preset": "youtube_video"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
 def test_build_history_item_succeeded_has_image_no_error():

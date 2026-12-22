@@ -10,6 +10,7 @@ from app.models.generation import (
 def _make_item(**overrides):
     base = {
         "id": "00000000-0000-0000-0000-000000000001",
+        "kind": "image",
         "prompt_excerpt": "A modern minimal office…",
         "provider": "openai",
         "model": "gpt-image-2",
@@ -19,6 +20,8 @@ def _make_item(**overrides):
         "logo_mode": "none",
         "status": "succeeded",
         "image_url": "https://example.com/image.png",
+        "video_url": None,
+        "cost_estimate_usd": None,
         "error_message": None,
         "created_at": "2026-06-07T12:30:00Z",
         "completed_at": "2026-06-07T12:30:15Z",
@@ -58,6 +61,7 @@ def test_history_detail_rejects_unknown_status():
     with pytest.raises(ValueError):
         GenerationDetailResponse(
             id="abc",
+            kind="image",
             prompt="text",
             provider="openai",
             model="gpt-image-2",
@@ -68,6 +72,8 @@ def test_history_detail_rejects_unknown_status():
             status="exploded",
             provider_request_id=None,
             image_url=None,
+            video_url=None,
+            cost_estimate_usd=None,
             download_filename=None,
             error_code=None,
             error_message=None,

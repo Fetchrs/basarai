@@ -174,8 +174,9 @@ def test_platform_label_and_dimensions_not_leaked_to_prompt():
     assert "Platform:" not in result
 
 
-def test_platform_notes_cover_all_presets():
-    for preset_id in PLATFORM_PRESETS:
+def test_platform_notes_cover_all_image_presets():
+    image_presets = [key for key, preset in PLATFORM_PRESETS.items() if preset.kind == "image"]
+    for preset_id in image_presets:
         assert preset_id in PLATFORM_NOTES, f"Missing PLATFORM_NOTES entry for {preset_id}"
 
 
