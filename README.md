@@ -104,6 +104,7 @@ For active development with hot-reload, run the backend and frontend directly.
 
 - Node.js 18+
 - Python 3.13+
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) (`make lint` uses it to run the pinned ruff)
 - [Supabase CLI](https://supabase.com/docs/guides/cli/getting-started)
 
 ### Backend
@@ -126,6 +127,10 @@ npm install
 npm run dev
 ```
 
+### Checks on commit
+
+`npm install` in `frontend/` also installs a git hook that runs `make lint` on every commit and stops the commit if a check fails. A new git worktree needs its own `npm install` before it can commit. To skip the hook once, use `git commit --no-verify`.
+
 ## Makefile Commands
 
 | Command | Description |
@@ -141,7 +146,7 @@ npm run dev
 | `make dev` | Show local dev instructions |
 | `make dev-backend` | Run backend locally |
 | `make dev-frontend` | Run frontend locally |
-| `make lint` | Lint backend + frontend |
+| `make lint` | Run every static check: ruff, ESLint, TypeScript |
 | `make test` | Run backend tests |
 
 See [docs/docker.md](docs/docker.md) for full Docker/deployment details.

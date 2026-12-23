@@ -1,6 +1,6 @@
 import re
 import unicodedata
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import NamedTuple
 
 from app.models.generation import GenerationKindEnum
@@ -103,5 +103,5 @@ def sanitize_brand_name(raw: str) -> str:
 def build_download_filename(
     brand_name: str, preset_identifier: str, completed_at: datetime
 ) -> str:
-    ts = completed_at.astimezone(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    ts = completed_at.astimezone(UTC).strftime("%Y%m%d-%H%M%S")
     return f"{sanitize_brand_name(brand_name)}-{preset_identifier}-{ts}.png"

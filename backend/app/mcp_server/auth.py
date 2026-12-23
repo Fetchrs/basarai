@@ -17,12 +17,17 @@ A tool body is one `call_service` with a function of (client, user):
 import inspect
 import logging
 import time
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
-from typing import Awaitable, Callable, Iterator, TypeVar
 
 import anyio
 import httpx
-from jwt import PyJWKClientConnectionError, PyJWKClientError, PyJWTError, get_unverified_header
+from jwt import (
+    PyJWKClientConnectionError,
+    PyJWKClientError,
+    PyJWTError,
+    get_unverified_header,
+)
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.provider import AccessToken
 from mcp.server.fastmcp.exceptions import ToolError
@@ -175,19 +180,17 @@ def authorization_server_metadata() -> dict:
     response.raise_for_status()
     metadata = response.json()
     if not isinstance(metadata, dict):
-        raise ValueError("Clerk's authorization server metadata is not a JSON object")
+        # The caller turns ValueError into a 502; TypeError would escape as a 500.
+        raise ValueError("Clerk's authorization server metadata is not a JSON object")  # noqa: TRY004
     _authorization_server_metadata = (time.monotonic(), metadata)
     return metadata
 
 
 def _reject(reason: str) -> None:
     logger.warning("Rejected MCP bearer token: %s", reason)
-    return None
 
 
 # Tool calls
-
-T = TypeVar("T")
 
 # What only the User can fix, in the web app: said to the Agent after the error itself.
 _WEB_APP_ONLY = {
@@ -227,7 +230,7 @@ def domain_errors_as_tool_errors() -> Iterator[None]:
         raise ToolError("INTERNAL_ERROR: Something went wrong. Please try again.") from exc
 
 
-async def call_service(fn: Callable[[Client, User], T | Awaitable[T]]) -> T:
+async def call_service[T](fn: Callable[[Client, User], T | Awaitable[T]]) -> T:
     """Run a service call for the current User in a worker thread, off the event loop.
 
     Service calls block on the database. When `fn` returns an awaitable (an async

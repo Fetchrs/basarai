@@ -14,10 +14,8 @@ from app.models.generation import (
     GenerationResponse,
     GenerationStatusEnum,
 )
-from app.routers.service_adapter import (
-    domain_errors_as_http,
-    owned_brand_or_404 as _get_brand_or_404,
-)
+from app.routers.service_adapter import domain_errors_as_http
+from app.routers.service_adapter import owned_brand_or_404 as _get_brand_or_404
 from app.services import generations as generation_service
 from app.services.generations import HISTORY_PAGE_SIZE
 from app.services.presets import build_download_filename
@@ -41,7 +39,7 @@ def _derive_download_filename(image_url: str | None, row: dict, brand_name: str)
         return None
     completed_at = row["completed_at"]
     if isinstance(completed_at, str):
-        completed_at = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
+        completed_at = datetime.fromisoformat(completed_at)
     return build_download_filename(
         brand_name=brand_name,
         preset_identifier=row["platform_preset"],

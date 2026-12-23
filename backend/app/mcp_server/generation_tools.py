@@ -2,9 +2,10 @@
 
 import base64
 import logging
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Annotated, Awaitable
+from typing import Annotated
 from uuid import UUID
 
 import anyio
@@ -242,7 +243,7 @@ async def _preview(row: dict) -> str | None:
     def shrink(db, _user) -> bytes | None:
         try:
             return shrink_to_fit(generations.read_image(db, row), PREVIEW_LONG_SIDE)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - best effort, logged
             logger.warning(
                 "generation preview unavailable generation_id=%s error=%s", row["id"], exc
             )

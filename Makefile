@@ -5,6 +5,8 @@ SHELL := /bin/bash
 IMAGE_NAME ?= basarai
 CONTAINER_NAME ?= basarai-app
 APP_PORT ?= 3001
+# Keep in step with required-version in backend/ruff.toml.
+RUFF := uvx ruff@0.17.8
 
 # Docker
 build:
@@ -53,10 +55,11 @@ dev:
 	@echo "  make dev-backend"
 	@echo "  make dev-frontend"
 
-# Quality
+# Quality: every static check
 lint:
-	cd backend && ruff check .
+	cd backend && $(RUFF) check .
 	cd frontend && npm run lint
+	cd frontend && npm run typecheck
 
 test:
 	cd backend && pytest

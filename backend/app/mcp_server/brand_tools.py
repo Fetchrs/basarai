@@ -24,7 +24,6 @@ from app.models.kit import (
 )
 from app.services import brand_kits, brands
 
-
 _TONES = ", ".join(tone.value for tone in ToneEnum)
 
 

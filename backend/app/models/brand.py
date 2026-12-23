@@ -1,8 +1,6 @@
 from datetime import datetime
-from typing import Optional
 
 from pydantic import BaseModel, field_validator
-
 
 BRAND_NAME_MIN_LENGTH = 2
 BRAND_NAME_MAX_LENGTH = 120
@@ -39,7 +37,7 @@ class UpdateBrandRequest(BaseModel):
 class BrandResponse(BaseModel):
     id: str
     name: str
-    logo_url: Optional[str] = None
+    logo_url: str | None = None
     kit_status: str = "not_started"
     created_at: datetime
     updated_at: datetime
@@ -48,7 +46,7 @@ class BrandResponse(BaseModel):
 class BrandListItem(BaseModel):
     id: str
     name: str
-    logo_url: Optional[str] = None
+    logo_url: str | None = None
     kit_status: str = "not_started"
     created_at: datetime
 

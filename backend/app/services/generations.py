@@ -15,7 +15,7 @@ import logging
 from binascii import Error as BinasciiError
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -36,9 +36,9 @@ from app.models.generation import (
     ProviderEnum,
     VideoLengthChoice,
 )
-from app.services.error_mapping import classify_provider_error
 from app.services import brand_kits, brands
 from app.services.brands import OwnedBrand
+from app.services.error_mapping import classify_provider_error
 from app.services.errors import (
     BrandNotFoundError,
     GenerationLimitReachedError,
@@ -150,7 +150,7 @@ async def call_provider(
             ),
             timeout=PROVIDER_TIMEOUT_SECONDS,
         )
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         raise ProviderError(
             "TIMEOUT", "The request took too long to complete. Please try again."
         ) from exc
@@ -205,7 +205,7 @@ def _insert_pending(client: Client, brand_id: str, body: GenerateRequest) -> dic
     starts cannot slip past the limit. Stuck rows (see STUCK_AFTER) don't count.
     """
     preset = PLATFORM_PRESETS[body.platform_preset.value]
-    stuck_before = datetime.now(timezone.utc) - STUCK_AFTER
+    stuck_before = datetime.now(UTC) - STUCK_AFTER
     rows = (
         client.rpc(
             "insert_pending_generation",
@@ -318,7 +318,7 @@ def _store_image(
     image_path = f"brands/{brand.id}/generations/{generation_id}.png"
     bucket.upload(image_path, image_bytes, {"content-type": "image/png", "upsert": "false"})
 
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
     finished = (
         client.table("generations")
         .update(
@@ -449,7 +449,7 @@ def read_image(client: Client, row: dict) -> bytes:
 
 def fail_stuck_generations(client: Client, brand: OwnedBrand) -> None:
     """Mark the Brand's Generations in progress for longer than STUCK_AFTER as failed."""
-    cutoff = datetime.now(timezone.utc) - STUCK_AFTER
+    cutoff = datetime.now(UTC) - STUCK_AFTER
     stuck = (
         client.table("generations")
         .update(_failure(STUCK_ERROR_CODE, STUCK_ERROR_MESSAGE))
@@ -510,7 +510,7 @@ def decode_cursor(cursor: str) -> tuple[str, str]:
     try:
         payload = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
         created_at, row_id = payload["c"], payload["i"]
-        parsed_created_at = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        parsed_created_at = datetime.fromisoformat(created_at)
         parsed_id = UUID(row_id)
     except (BinasciiError, UnicodeDecodeError, ValueError, TypeError, KeyError, AttributeError):
         raise InvalidInputError("Invalid cursor") from None
@@ -563,21 +563,21 @@ def _failure(code: str, message: str) -> dict:
         "status": _FAILED,
         "error_code": code,
         "error_message": (message or "")[:1000],
-        "completed_at": datetime.now(timezone.utc).isoformat(),
+        "completed_at": datetime.now(UTC).isoformat(),
     }
 
 
 def _is_stuck(row: dict) -> bool:
     if row["status"] not in IN_PROGRESS_STATUSES:
         return False
-    created_at = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
-    return datetime.now(timezone.utc) - created_at > STUCK_AFTER
+    created_at = datetime.fromisoformat(row["created_at"])
+    return datetime.now(UTC) - created_at > STUCK_AFTER
 
 
 def _touch_key(client: Client, key_id: str, now_iso: str) -> None:
     try:
         client.table("provider_keys").update({"last_used_at": now_iso}).eq("id", key_id).execute()
-    except Exception:
+    except Exception:  # noqa: BLE001 - best effort, logged
         logger.warning("Failed to update last_used_at for key %s (non-critical)", key_id)
 
 

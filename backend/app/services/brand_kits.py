@@ -5,15 +5,15 @@ Each function scoped to one Brand takes the OwnedBrand from `brands.get_owned_br
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from supabase import Client
 
 from app.models.kit import KitAnswers, KitResponse, KitStatusEnum
-from app.services.prompt_composer import BrandContext
 from app.services.errors import parse_input
 from app.services.kit_summary import derive_status, derive_summary
+from app.services.prompt_composer import BrandContext
 
 if TYPE_CHECKING:
     from app.services.brands import OwnedBrand
@@ -70,7 +70,7 @@ def update_brand_kit(
         ):
             completed_at = existing["completed_at"]
         else:
-            completed_at = datetime.now(timezone.utc).isoformat()
+            completed_at = datetime.now(UTC).isoformat()
     else:
         completed_at = None
 

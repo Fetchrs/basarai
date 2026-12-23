@@ -5,8 +5,6 @@ routes and the MCP tools) maps them to its own error shape. Every error carries
 a stable `code` and a message a User or Agent can act on.
 """
 
-from typing import TypeVar
-
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
@@ -74,10 +72,7 @@ class StorageFailedError(DomainError):
     """Stored data could not be changed; the caller may retry."""
 
 
-ModelT = TypeVar("ModelT", bound=BaseModel)
-
-
-def parse_input(model: type[ModelT], value: ModelT | dict) -> ModelT:
+def parse_input[ModelT: BaseModel](model: type[ModelT], value: ModelT | dict) -> ModelT:
     """Validate raw input against `model`, raising InvalidInputError on the first problem.
 
     The message names the field and the rule it broke ("colors: Invalid hex
