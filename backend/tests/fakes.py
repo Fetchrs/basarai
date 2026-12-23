@@ -9,7 +9,7 @@ APIError with the constraint name in its message.
 import io
 import re
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -21,12 +21,12 @@ from app.services.providers.base import ProviderResult
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def ago(**delta) -> str:
     """An ISO timestamp `delta` before now, such as ago(minutes=10)."""
-    return (datetime.now(timezone.utc) - timedelta(**delta)).isoformat()
+    return (datetime.now(UTC) - timedelta(**delta)).isoformat()
 
 
 def png(width: int = 64, height: int = 64) -> bytes:

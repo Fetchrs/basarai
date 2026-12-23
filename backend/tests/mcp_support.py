@@ -8,8 +8,8 @@ session on it. `connect_agent` does both for the common case of one signed-in
 User.
 """
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
 from unittest.mock import patch
 
 import httpx
@@ -61,16 +61,20 @@ async def running_app(
 @asynccontextmanager
 async def agent_session(http: httpx.AsyncClient, token: str) -> AsyncIterator[ClientSession]:
     http.headers["Authorization"] = f"Bearer {token}"
-    async with streamable_http_client(f"{BASE_URL}/mcp", http_client=http) as (read, write, _):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-            yield session
+    async with (
+        streamable_http_client(f"{BASE_URL}/mcp", http_client=http) as (read, write, _),
+        ClientSession(read, write) as session,
+    ):
+        await session.initialize()
+        yield session
 
 
 @asynccontextmanager
 async def connect_agent(
     db: FakeSupabase, user: User, generation_runtime: GenerationRuntime | None = None
 ) -> AsyncIterator[ClientSession]:
-    async with running_app(db, {"agent-token": user}, generation_runtime) as http:
-        async with agent_session(http, "agent-token") as session:
-            yield session
+    async with (
+        running_app(db, {"agent-token": user}, generation_runtime) as http,
+        agent_session(http, "agent-token") as session,
+    ):
+        yield session

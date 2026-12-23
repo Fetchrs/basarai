@@ -6,7 +6,6 @@ from pydantic import BaseModel, field_validator
 
 from app.services.kit_summary import KitStatusEnum
 
-
 TAGLINE_MAX_LENGTH = 160
 AUDIENCE_MIN_LENGTH = 2
 AUDIENCE_MAX_LENGTH = 500

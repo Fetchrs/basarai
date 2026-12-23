@@ -6,7 +6,6 @@ import httpx
 import pytest
 
 import app.mcp_server.auth as mcp_auth
-
 from app.core.auth import User
 from tests.fakes import FakeSupabase
 from tests.mcp_support import agent_session, connect_agent, running_app
@@ -137,9 +136,11 @@ async def test_each_token_acts_as_its_own_user(db):
     db.add_brand(ALICE.id, "Acme")
     db.add_brand(BOB.id, "Bob Co")
 
-    async with running_app(db, {"alice-token": ALICE, "bob-token": BOB}) as http:
-        async with agent_session(http, "bob-token") as agent:
-            result = await agent.call_tool("list_brands", {})
+    async with (
+        running_app(db, {"alice-token": ALICE, "bob-token": BOB}) as http,
+        agent_session(http, "bob-token") as agent,
+    ):
+        result = await agent.call_tool("list_brands", {})
 
     assert [b["name"] for b in result.structuredContent["result"]] == ["Bob Co"]
 

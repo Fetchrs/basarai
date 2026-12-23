@@ -5,10 +5,10 @@ server handles repeated and concurrent calls."""
 import asyncio
 from contextlib import asynccontextmanager
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import httpx
 import pytest
-from urllib.parse import urlsplit
 
 from app.config import settings
 from app.main import create_app
@@ -51,9 +51,12 @@ def db():
 
 @pytest.mark.asyncio
 async def test_signed_clerk_token_reaches_the_tools_as_its_user(db, private_key):
-    async with clerk_protected_app(db) as app, client_for(app) as http:
-        async with agent_session(http, oauth_token(private_key)) as agent:
-            result = await agent.call_tool("list_brands", {})
+    async with (
+        clerk_protected_app(db) as app,
+        client_for(app) as http,
+        agent_session(http, oauth_token(private_key)) as agent,
+    ):
+        result = await agent.call_tool("list_brands", {})
 
     assert not result.isError
     assert [b["name"] for b in result.structuredContent["result"]] == ["Acme"]

@@ -181,8 +181,10 @@ async def test_update_brand_kit_replaces_the_answers_and_refreshes_status_and_su
         ({"colors": ["#ff6600", "orange"]}, "VALIDATION_ERROR: colors: Invalid hex color: orange"),
         (
             {"tone": "grumpy"},
-            "VALIDATION_ERROR: tone: Input should be 'formal', 'casual', 'playful', "
-            "'professional' or 'friendly'",
+            (
+                "VALIDATION_ERROR: tone: Input should be 'formal', 'casual', 'playful', "
+                "'professional' or 'friendly'"
+            ),
         ),
         ({"tagline": "x" * 161}, "VALIDATION_ERROR: tagline: Tagline must be 160 characters or less"),
     ],

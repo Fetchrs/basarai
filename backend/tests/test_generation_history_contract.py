@@ -1,7 +1,7 @@
 import base64
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -10,15 +10,13 @@ import pytest
 os.environ.setdefault("SUPABASE_URL", "http://127.0.0.1:54321")
 os.environ.setdefault("SUPABASE_SECRET_KEY", "test-secret-key")
 
-from fastapi import HTTPException  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
-from app.core.auth import User, get_current_user  # noqa: E402
-from app.main import create_app  # noqa: E402
-from app.routers import generations  # noqa: E402
-from app.services.brands import OwnedBrand  # noqa: E402
-from tests.fakes import FakeStorageError  # noqa: E402
-from app.routers.generations import (  # noqa: E402
+from app.core.auth import User, get_current_user
+from app.main import create_app
+from app.routers import generations
+from app.routers.generations import (
     PROMPT_EXCERPT_LENGTH,
     _build_detail_response,
     _build_history_item,
@@ -28,6 +26,8 @@ from app.routers.generations import (  # noqa: E402
     _decode_cursor,
     _encode_cursor,
 )
+from app.services.brands import OwnedBrand
+from tests.fakes import FakeStorageError
 
 
 @pytest.mark.parametrize(
@@ -409,7 +409,7 @@ async def test_get_generation_detail_returns_running_generation(monkeypatch, run
         status=running_status,
         image_path=None,
         provider_request_id=None,
-        created_at=datetime.now(timezone.utc).isoformat(),
+        created_at=datetime.now(UTC).isoformat(),
         completed_at=None,
     ))
 
@@ -445,7 +445,7 @@ async def test_generate_at_the_in_progress_limit_is_429_and_stores_nothing(monke
             status="processing",
             image_path=None,
             completed_at=None,
-            created_at=datetime.now(timezone.utc).isoformat(),
+            created_at=datetime.now(UTC).isoformat(),
         )
     monkeypatch.setattr(generations, "get_service_client", lambda: db)
     monkeypatch.setattr(

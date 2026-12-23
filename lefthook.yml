@@ -1,0 +1,8 @@
+# `npm install` in frontend/ installs this hook.
+# Without this, a missing lefthook lets commits through unchecked.
+assert_lefthook_installed: true
+
+pre-commit:
+  jobs:
+    - name: static checks
+      run: make lint

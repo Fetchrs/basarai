@@ -15,8 +15,8 @@ os.environ.setdefault(
 )
 os.environ.setdefault("MCP_RESOURCE_URL", "https://basar.example.com/mcp")
 
-import app.core.auth as core_auth  # noqa: E402
-from app.main import app  # noqa: E402
+import app.core.auth as core_auth
+from app.main import app
 
 
 @pytest.fixture
