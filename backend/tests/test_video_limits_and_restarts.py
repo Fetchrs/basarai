@@ -12,7 +12,16 @@ from app.services import brands, generations
 from app.services.errors import GenerationLimitReachedError
 from app.services.providers.base import ProviderError
 from app.services.providers.gemini_omni import Interaction
-from tests.fakes import FakeBackground, FakeClock, FakeOmni, FakeSupabase, ago, mp4
+from tests.fakes import (
+    FakeBackground,
+    FakeClock,
+    FakeOmni,
+    FakeSupabase,
+    Restart,
+    ago,
+    fail_next_call,
+    mp4,
+)
 from tests.mcp_support import running_app
 
 ALICE = User(id="user-alice", email="alice@example.com")
@@ -53,29 +62,18 @@ def _start(db, brand, omni, clock, background):
 
 
 def _database_down(db, clock, seconds: float = float("inf")) -> None:
-    """From now until `seconds` have passed, every database call fails."""
+    """From now until `seconds` have passed, every database and storage call fails."""
     down_at = clock.now()
 
     def refuse(_op, _name):
         if (clock.now() - down_at).total_seconds() < seconds:
             raise httpx.ConnectError("Connection refused")
 
-    db.on_query = refuse
-
-
-def _fail_next(db, op: str, name: str) -> None:
-    """The next such database call fails, like one on a dropped connection."""
-
-    def refuse(called_op, called_name):
-        if (called_op, called_name) == (op, name):
-            _database_up(db)
-            raise httpx.ReadError("Connection reset by peer")
-
-    db.on_query = refuse
+    db.on_call = refuse
 
 
 def _database_up(db) -> None:
-    db.on_query = lambda _op, _name: None
+    db.on_call = lambda _op, _name: None
 
 
 async def _run(db, brand, omni, clock) -> dict:
@@ -230,7 +228,7 @@ async def test_a_video_whose_id_is_still_being_saved_does_not_read_as_interrupte
         if op == "update" and clock.now() < back_at:
             raise httpx.ConnectError("Connection refused")
 
-    omni.on_create.side_effect = lambda: setattr(db, "on_query", read_only)
+    omni.on_create.side_effect = lambda: setattr(db, "on_call", read_only)
     seen = set()
     sleep = clock.sleep
 
@@ -238,7 +236,7 @@ async def test_a_video_whose_id_is_still_being_saved_does_not_read_as_interrupte
         _database_up(db)
         read = generations.get_generation(db, brand, db.rows("generations")[0]["id"], clock=clock)
         seen.add((read["status"], read["error_code"]))
-        db.on_query = read_only
+        db.on_call = read_only
         await sleep(seconds)
 
     monkeypatch.setattr(clock, "sleep", read_between_tries)
@@ -343,10 +341,6 @@ async def test_a_finished_interaction_without_a_clip_is_not_blamed_on_the_copy(d
 
 
 # Picking videos up again after a restart
-
-
-class Restart(BaseException):
-    """The process ends here: no `except Exception` gets to clean up."""
 
 
 async def _start_then_restart(db, brand, omni, clock, stop_at="on_get") -> dict:
@@ -554,7 +548,7 @@ async def test_one_failed_call_while_storing_a_timeout_does_not_hide_it(db, bran
     omni = FakeOmni([RUNNING] * 121 + [DONE], clip=mp4())
     background = FakeBackground()
     started = await _start(db, brand, omni, clock, background)
-    omni.on_get = lambda _id: _fail_next(db, "update", "generations")
+    omni.on_get = lambda _id: fail_next_call(db, "update", "generations")
     await background.run_all()
 
     await _scan(db, omni, clock)
@@ -575,7 +569,7 @@ async def test_a_passing_error_while_resuming_leaves_the_video_for_the_next_scan
     omni = FakeOmni([DONE], clip=mp4())
     started = await _start_then_restart(db, brand, omni, clock)
 
-    _fail_next(db, op, name)
+    fail_next_call(db, op, name)
     await _scan(db, omni, clock)
     assert _read_both_ways(db, brand, started) == [("processing", None)] * 2
 
@@ -612,7 +606,7 @@ async def test_a_video_accepted_after_a_new_basar_started_is_still_collected(db,
     # A deploy: the old container saves the interaction id after the new one has looked.
     omni = FakeOmni([RUNNING, DONE], clip=mp4())
     scans = []
-    db.on_query = lambda op, name: scans.append(name) if op == "select" else None
+    db.on_call = lambda op, name: scans.append(name) if op == "select" else None
 
     async with _basar(db, omni):
         await _eventually(lambda: "generations" in scans)
@@ -636,7 +630,7 @@ async def test_the_timer_goes_on_after_a_scan_that_could_not_reach_the_database(
         refused.append(name)
         raise httpx.ConnectError("Connection refused")
 
-    db.on_query = refuse
+    db.on_call = refuse
     async with _basar(db, omni):
         await _eventually(lambda: len(refused) >= 2)
         _database_up(db)
@@ -647,7 +641,7 @@ async def test_the_timer_goes_on_after_a_scan_that_could_not_reach_the_database(
 @pytest.mark.usefixtures("no_waiting")
 async def test_the_timer_stops_with_the_app(db):
     scans = []
-    db.on_query = lambda _op, name: scans.append(name)
+    db.on_call = lambda _op, name: scans.append(name)
     async with _basar(db, FakeOmni()):
         await _eventually(lambda: scans)
 

@@ -15,12 +15,24 @@ from app.services.providers.gemini_omni import (
     InputRefusedError,
     Interaction,
 )
-from tests.fakes import FakeBackground, FakeClock, FakeOmni, FakeSupabase, mp4, png
+from tests.fakes import (
+    FakeBackground,
+    FakeClock,
+    FakeOmni,
+    FakeSupabase,
+    Restart,
+    fail_next_call,
+    mp4,
+    png,
+)
 
 ALICE = User(id="user-alice", email="alice@example.com")
 LOGO = png(120, 60, "lime")
 DONE = Interaction("completed")
 LOGO_LINE = "The extra image is the brand's logo."
+NO_LOGO_WARNING = (
+    "Basar didn't stamp the Logo on this video. The Logo was deleted before the video was finished."
+)
 REFUSED = InputRefusedError("PROVIDER_CLIENT_ERROR", "The provider rejected this request.")
 
 
@@ -68,10 +80,27 @@ async def _run(db, brand, logo_mode: str, omni: FakeOmni, clock=None) -> dict:
     return generations.get_generation(db, brand, started["id"])
 
 
+def _delete_logo(db) -> None:
+    """The User deletes the Logo, as the Brand's Settings page does."""
+    db.objects.clear()
+    db.rows("brands")[0]["logo_path"] = None
+
+
+def _replace_logo(db) -> None:
+    """The User uploads a blue JPEG over the green PNG, which is then removed."""
+    db.objects.clear()
+    db.rows("brands")[0]["logo_path"] = "brands/acme/logo.jpg"
+    db.objects["brands/acme/logo.jpg"] = png(120, 60, "blue")
+
+
+def _stamp_color(frame: bytes) -> str:
+    """The strongest color where a red 400 x 200 frame has its stamp; red when it has none."""
+    pixel = Image.open(io.BytesIO(frame)).convert("RGB").getpixel((350, 165))
+    return ("red", "green", "blue")[pixel.index(max(pixel))]
+
+
 def _has_logo_stamp(frame: bytes) -> bool:
-    """Whether a red 400 x 200 frame has the green Logo at its bottom right."""
-    red, green, _blue = Image.open(io.BytesIO(frame)).convert("RGB").getpixel((350, 165))
-    return green > red
+    return _stamp_color(frame) == "green"
 
 
 @pytest.mark.asyncio
@@ -114,17 +143,166 @@ async def test_a_logo_that_cannot_be_stamped_fails_the_copy(db, brand, logo_mode
     downloads = []
     omni = FakeOmni([DONE], clip=mp4(400, 200))
     omni.on_download = downloads.append
-    if logo_mode == "both":
-        # The Logo is readable while the prompt is made, and gone by the time it is stamped.
-        omni.on_get = lambda _interaction_id: db.objects.clear()
-    else:
-        db.objects.clear()
+    db.objects[brand.logo_path] = b"not an image"
 
     row = await _run(db, brand, logo_mode, omni)
 
     assert (row["status"], row["error_code"]) == ("failed", "STORAGE_FAILED")
     assert len(downloads) == 3
     assert db.videos == {}
+
+
+# The User changes the Logo while a video is being made
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("logo_mode", ["watermark", "both"])
+@pytest.mark.parametrize("change", [_delete_logo, _replace_logo])
+async def test_a_video_is_stamped_with_the_logo_it_was_started_with(db, brand, logo_mode, change):
+    omni = FakeOmni([DONE], clip=mp4(400, 200))
+    omni.on_get = lambda _interaction_id: change(db)
+
+    row = await _run(db, brand, logo_mode, omni)
+
+    assert (row["status"], row["warnings"]) == ("succeeded", [])
+    assert _has_logo_stamp(db.videos[row["poster_path"]])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("logo_mode", ["watermark", "both"])
+async def test_a_logo_deleted_before_the_video_is_sent_stops_it_before_google_bills(
+    db, brand, logo_mode
+):
+    omni = FakeOmni([DONE], clip=mp4(400, 200))
+    _delete_logo(db)
+
+    row = await _run(db, brand, logo_mode, omni)
+
+    assert omni.requests == []
+    assert (row["status"], row["error_code"]) == ("failed", "LOGO_REQUIRED")
+    assert "Logo was deleted" in row["error_message"]
+    assert "You weren't charged" in row["error_message"]
+
+
+@pytest.mark.asyncio
+async def test_a_logo_deleted_before_the_video_is_sent_is_only_left_out_of_the_prompt(db, brand):
+    omni = FakeOmni([DONE], clip=mp4())
+    _delete_logo(db)
+
+    row = await _run(db, brand, "prompt", omni)
+
+    [request] = omni.requests
+    assert (row["status"], request["logo"]) == ("succeeded", None)
+    assert LOGO_LINE not in request["prompt"]
+
+
+async def _start_then_restart(db, brand, logo_mode: str, omni) -> dict:
+    """Start a video, and end the process while Google makes it."""
+
+    def stop(_interaction_id):
+        raise Restart
+
+    omni.on_get = stop
+    background = FakeBackground()
+    started = await _start(db, brand, logo_mode, omni, background)
+    with pytest.raises(Restart):
+        await background.run_all()
+    omni.on_get = lambda _interaction_id: None
+    return started
+
+
+async def _scan(db, omni, background=None) -> None:
+    """What a running Basar does on a timer; also runs the work unless given a `background`."""
+    runs_here = background is None
+    background = background or FakeBackground()
+    await generations.scan_generations(
+        db, omni=omni, clock=FakeClock(), run_in_background=background
+    )
+    if runs_here:
+        await background.run_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [lambda _db: None, _replace_logo], ids=["kept", "replaced"])
+async def test_after_a_restart_a_video_gets_the_logo_the_brand_has_now(db, brand, change):
+    omni = FakeOmni([DONE], clip=mp4(400, 200))
+    started = await _start_then_restart(db, brand, "watermark", omni)
+    change(db)
+
+    await _scan(db, omni)
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert (row["status"], row["warnings"]) == ("succeeded", [])
+    expected = "blue" if change is _replace_logo else "green"
+    assert _stamp_color(db.videos[row["poster_path"]]) == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("logo_mode", ["watermark", "both"])
+@pytest.mark.parametrize(
+    "delete",
+    [_delete_logo, lambda db: db.objects.clear()],
+    ids=["deleted", "file already gone"],
+)
+async def test_after_a_restart_without_a_logo_the_clip_is_kept_and_a_warning_says_so(
+    db, brand, logo_mode, delete
+):
+    clip = mp4(400, 200)
+    omni = FakeOmni([DONE], clip=clip)
+    started = await _start_then_restart(db, brand, logo_mode, omni)
+    db.rows("generations")[0]["warnings"] = ["About the Start Image."]
+    delete(db)
+
+    await _scan(db, omni)
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert row["status"] == "succeeded"
+    assert db.videos[row["video_path"]] == clip
+    assert row["warnings"] == ["About the Start Image.", NO_LOGO_WARNING]
+
+
+@pytest.mark.asyncio
+async def test_after_a_restart_modes_that_stamp_nothing_warn_about_no_logo(db, brand):
+    omni = FakeOmni([DONE], clip=mp4())
+    started = await _start_then_restart(db, brand, "prompt", omni)
+    _delete_logo(db)
+
+    await _scan(db, omni)
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert (row["status"], row["warnings"]) == ("succeeded", [])
+
+
+@pytest.mark.asyncio
+async def test_a_logo_that_cannot_be_read_for_a_moment_still_ends_up_on_the_video(db, brand):
+    omni = FakeOmni([DONE], clip=mp4(400, 200))
+    started = await _start_then_restart(db, brand, "watermark", omni)
+
+    fail_next_call(db, "download", brand.logo_path)
+    await _scan(db, omni)
+    await _scan(db, omni)
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert (row["status"], row["warnings"]) == ("succeeded", [])
+    assert _has_logo_stamp(db.videos[row["poster_path"]])
+
+
+@pytest.mark.asyncio
+async def test_another_basar_without_the_logo_does_not_replace_a_stamped_clip(db, brand):
+    # Both containers of a deploy work on it, and the Logo is deleted in between.
+    omni = FakeOmni([DONE], clip=mp4(400, 200))
+    started = await _start_then_restart(db, brand, "watermark", omni)
+    first, second = FakeBackground(), FakeBackground()
+    await _scan(db, omni, first)
+    await _scan(db, omni, second)
+    await first.run_all()
+    _delete_logo(db)
+
+    await second.run_all()
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert (row["status"], row["warnings"]) == ("succeeded", [])
+    assert _has_logo_stamp(db.videos[row["poster_path"]])
 
 
 @pytest.mark.asyncio

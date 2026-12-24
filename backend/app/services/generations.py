@@ -48,6 +48,7 @@ from app.services.brands import OwnedBrand
 from app.services.error_mapping import (
     VIDEO_CREATE_TIMEOUT_MESSAGE,
     VIDEO_ERROR_MESSAGES,
+    VIDEO_LOGO_DELETED_MESSAGE,
     classify_provider_error,
 )
 from app.services.errors import (
@@ -139,6 +140,9 @@ _HISTORY_FILTER_VALUES = {
 }
 _LOGO_STAMP_MODES = (LogoModeEnum.watermark, LogoModeEnum.both)
 _LOGO_PROMPT_MODES = (LogoModeEnum.prompt, LogoModeEnum.both)
+_NO_LOGO_TO_STAMP_WARNING = (
+    "Basar didn't stamp the Logo on this video. The Logo was deleted before the video was finished."
+)
 
 
 @dataclass(frozen=True)
@@ -174,6 +178,9 @@ class VideoRun:
     row: dict
     active_key: dict
     api_key: str = field(repr=False)
+    # Read once, so a User who changes the Logo meanwhile doesn't lose the clip. None when
+    # the Logo Mode uses no Logo or the Brand has none.
+    logo: InlineImage | None = field(repr=False)
     omni: GeminiOmni
     clock: Clock
 
@@ -506,7 +513,10 @@ async def _make_video(
             logger.warning("generate skipped, no longer pending generation_id=%s", row["id"])
             return
         api_key, row = claimed
-        run = VideoRun(client, brand, row, active_key, api_key, omni, clock)
+        logo = await asyncio.to_thread(_logo_of, client, brand, row)
+        if logo is None and _stamps_logo(row):
+            raise ProviderError(LogoRequiredError().code, VIDEO_LOGO_DELETED_MESSAGE)
+        run = VideoRun(client, brand, row, active_key, api_key, logo, omni, clock)
         interaction_id = await _create_interaction(run)
         try:
             accepted = await _save_interaction_id(run, interaction_id)
@@ -530,20 +540,22 @@ async def _resume_video(client: Client, row: dict, omni: GeminiOmni, clock: Cloc
             except MissingProviderKeyError as exc:
                 raise ProviderError(exc.code, VIDEO_ERROR_MESSAGES[exc.code]) from exc
             brand = await asyncio.to_thread(_brand_of, client, row)
-            await _collect_video(VideoRun(client, brand, row, active_key, api_key, omni, clock))
+            logo = await asyncio.to_thread(_logo_of, client, brand, row)
+            await _collect_video(
+                VideoRun(client, brand, row, active_key, api_key, logo, omni, clock)
+            )
 
 
 async def _create_interaction(run: VideoRun) -> str:
     """Send the video to Google; returns the interaction id once Google accepts it."""
     row = run.row
     start_image = await asyncio.to_thread(_start_image_of, run)
-    logo = await asyncio.to_thread(_logo_for_prompt, run)
     prompt, prompt_without_logo_image = await asyncio.to_thread(_video_prompts, run)
     try:
         async with run.clock.timeout(CREATE_TIMEOUT_SECONDS):
             return await _create_without_a_refused_logo(
                 run.omni,
-                logo=logo,
+                logo=run.logo if _shows_logo(run) else None,
                 prompt=prompt,
                 prompt_without_logo_image=prompt_without_logo_image,
                 start_image=start_image,
@@ -793,7 +805,7 @@ def _video_prompts(run: VideoRun) -> tuple[str, str]:
             user_prompt=row["prompt"],
             brand_context=brand_context,
             aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
-            with_logo=_shows_logo(run.brand, row),
+            with_logo=_shows_logo(run),
             logo_attached=logo_attached,
             with_start_image=row["start_image_generation_id"] is not None,
         )
@@ -811,18 +823,27 @@ def _start_image_of(run: VideoRun) -> InlineImage | None:
     return InlineImage(read_image(run.client, image), "image/png")
 
 
-def _logo_for_prompt(run: VideoRun) -> InlineImage | None:
-    """The Logo to show the model, or None when the Logo Mode doesn't or there is none."""
-    logo_path = run.brand.logo_path
-    if not _shows_logo(run.brand, run.row):
+def _logo_of(client: Client, brand: OwnedBrand, row: dict) -> InlineImage | None:
+    """The Logo a video uses, or None when its Logo Mode uses none or the Brand has none."""
+    if LogoModeEnum(row["logo_mode"]) is LogoModeEnum.none or not brand.logo_path:
         return None
-    mime_type, _ = guess_type(logo_path)
-    logo = run.client.storage.from_(settings.STORAGE_BUCKET).download(logo_path)
+    mime_type, _ = guess_type(brand.logo_path)
+    try:
+        logo = client.storage.from_(settings.STORAGE_BUCKET).download(brand.logo_path)
+    except StorageException as exc:
+        # Deleting a Logo removes its file first.
+        if _is_already_missing_storage_error(exc):
+            return None
+        raise
     return InlineImage(logo, mime_type)
 
 
-def _shows_logo(brand: OwnedBrand, row: dict) -> bool:
-    return LogoModeEnum(row["logo_mode"]) in _LOGO_PROMPT_MODES and bool(brand.logo_path)
+def _shows_logo(run: VideoRun) -> bool:
+    return LogoModeEnum(run.row["logo_mode"]) in _LOGO_PROMPT_MODES and run.logo is not None
+
+
+def _stamps_logo(row: dict) -> bool:
+    return LogoModeEnum(row["logo_mode"]) in _LOGO_STAMP_MODES
 
 
 def _claim(client: Client, brand: OwnedBrand, row: dict, active_key: dict) -> dict | None:
@@ -870,7 +891,7 @@ def _store_image(
     generation_id = row["id"]
     image_bytes = resize_to_preset(result.image_bytes, row["width"], row["height"])
     bucket = client.storage.from_(settings.STORAGE_BUCKET)
-    if LogoModeEnum(row["logo_mode"]) in _LOGO_STAMP_MODES:
+    if _stamps_logo(row):
         image_bytes = apply_watermark(image_bytes, bucket.download(brand.logo_path))
 
     image_path = f"brands/{brand.id}/generations/{generation_id}.png"
@@ -891,24 +912,24 @@ def _store_image(
 def _store_video(run: VideoRun, video: bytes) -> None:
     """Stamp the Logo if the Logo Mode asks for it, store the clip and its first frame, finish."""
     client, row = run.client, run.row
-    if LogoModeEnum(row["logo_mode"]) in _LOGO_STAMP_MODES:
-        logo = client.storage.from_(settings.STORAGE_BUCKET).download(run.brand.logo_path)
-        video = stamp_logo(video, logo)
-    poster = first_frame_jpeg(video)
     video_path, poster_path = _video_files(row)
-    bucket = client.storage.from_(settings.VIDEO_STORAGE_BUCKET)
-    # Upserts, because an earlier try or another poller may have stored the same files.
-    bucket.upload(poster_path, poster, {"content-type": "image/jpeg", "upsert": "true"})
-    bucket.upload(video_path, video, {"content-type": "video/mp4", "upsert": "true"})
-    if not _finish(
-        client,
-        run.brand,
-        row,
-        run.active_key,
-        {"video_path": video_path, "poster_path": poster_path},
-        run.clock.now(),
-    ):
-        _remove_unused_files(client, row)
+    result = {"video_path": video_path, "poster_path": poster_path}
+    if _stamps_logo(row):
+        if run.logo is None:
+            # Only after a restart. The User paid for the clip, so it is kept without a Logo.
+            result["warnings"] = [*row["warnings"], _NO_LOGO_TO_STAMP_WARNING]
+        else:
+            video = stamp_logo(video, run.logo.data)
+    poster = first_frame_jpeg(video)
+    # Another poller may have finished it meanwhile, with a Logo this one doesn't have.
+    if _status_of(client, row) == _PROCESSING:
+        bucket = client.storage.from_(settings.VIDEO_STORAGE_BUCKET)
+        # Upserts, because an earlier try or another poller may have stored the same files.
+        bucket.upload(poster_path, poster, {"content-type": "image/jpeg", "upsert": "true"})
+        bucket.upload(video_path, video, {"content-type": "video/mp4", "upsert": "true"})
+        if _finish(client, run.brand, row, run.active_key, result, run.clock.now()):
+            return
+    _remove_unused_files(client, row)
 
 
 def _video_files(row: dict) -> tuple[str, str]:
@@ -923,14 +944,7 @@ def _remove_unused_files(client: Client, row: dict) -> None:
     They stay when it succeeded: another poller finished it, with these same files.
     """
     try:
-        current = (
-            client.table("generations")
-            .select("status")
-            .eq("id", row["id"])
-            .maybe_single()
-            .execute()
-        )
-        if current is not None and current.data["status"] == _SUCCEEDED:
+        if _status_of(client, row) == _SUCCEEDED:
             return
         client.storage.from_(settings.VIDEO_STORAGE_BUCKET).remove(list(_video_files(row)))
     except Exception:
@@ -938,6 +952,14 @@ def _remove_unused_files(client: Client, row: dict) -> None:
             "could not remove files of an unfinished video generation_id=%s",
             row["id"], exc_info=True,
         )
+
+
+def _status_of(client: Client, row: dict) -> str | None:
+    """The Generation's status now, or None when it was deleted."""
+    current = (
+        client.table("generations").select("status").eq("id", row["id"]).maybe_single().execute()
+    )
+    return current.data["status"] if current is not None else None
 
 
 def _finish(

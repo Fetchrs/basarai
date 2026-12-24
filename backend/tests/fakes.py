@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import httpx
 from PIL import Image
 from postgrest.exceptions import APIError
 from storage3.exceptions import StorageException
@@ -158,6 +159,21 @@ class FakeOmni:
         return self.clip
 
 
+class Restart(BaseException):
+    """The process ends here: no `except Exception` gets to clean up."""
+
+
+def fail_next_call(db: "FakeSupabase", op: str, name: str) -> None:
+    """Fail the next such database or storage call, like one on a dropped connection."""
+
+    def refuse(called_op, called_name):
+        if (called_op, called_name) == (op, name):
+            db.on_call = lambda _op, _name: None
+            raise httpx.ReadError("Connection reset by peer")
+
+    db.on_call = refuse
+
+
 def provider_returning(image: bytes):
     """A Provider call that answers with `image`."""
 
@@ -246,6 +262,7 @@ class _Bucket:
 
     def upload(self, path, data, options=None):
         self.store.note_call()
+        self.store.on_call("upload", path)
         if self.store.refused_upload and path.endswith(self.store.refused_upload):
             raise self.store.upload_error
         if path in self.files and (options or {}).get("upsert") != "true":
@@ -255,12 +272,14 @@ class _Bucket:
 
     def download(self, path):
         self.store.note_call()
+        self.store.on_call("download", path)
         if path not in self.files:
             raise FakeStorageError("Object not found", status=404, code="NotFound")
         return self.files[path]
 
     def remove(self, paths):
         self.store.note_call()
+        self.store.on_call("remove", paths)
         if self.store.storage_error is not None:
             raise self.store.storage_error
         removed = [p for p in paths if p in self.files]
@@ -363,7 +382,7 @@ class _Query:
         return [r for r in self.store.rows(self.table) if all(f(r) for f in self.filters)]
 
     def execute(self):
-        self.store.on_query(self.op, self.table)
+        self.store.on_call(self.op, self.table)
         rows = getattr(self, f"_{self.op}")()
         if self.single_mode == "maybe":
             return SimpleNamespace(data=rows[0]) if rows else None
@@ -423,7 +442,7 @@ class _Rpc:
         self.store, self.fn, self.params = store, fn, params
 
     def execute(self):
-        self.store.on_query("rpc", self.fn)
+        self.store.on_call("rpc", self.fn)
         if self.fn == "read_vault_secret":
             return SimpleNamespace(data=self.store.secrets.get(self.params["secret_id"]))
         if self.fn == "insert_vault_secret":
@@ -496,9 +515,9 @@ class FakeSupabase:
         self.storage = _Storage(self)
         self._owner_locks: dict[str, threading.Lock] = {}
         self._owner_locks_guard = threading.Lock()
-        # Called before every query with what it does ("select", "update", "rpc", ...) and the
-        # table or function it is for. It may raise to fail that query.
-        self.on_query = lambda _op, _name: None
+        # Called before every database and storage call with what it does ("select", "rpc",
+        # "download", ...) and the table, function or path it is for. It may raise to fail it.
+        self.on_call = lambda _op, _name: None
         # Threads that made database or storage calls; the event loop's must never be one.
         self.calling_threads: set[int] = set()
 

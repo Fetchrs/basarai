@@ -27,6 +27,8 @@ VIDEO_ERROR_MESSAGES: dict[str, str] = {
 }
 # Also TIMEOUT, for a video that never got its 10 minutes.
 VIDEO_CREATE_TIMEOUT_MESSAGE = "This video didn't start. Google took too long to accept it. Try again."
+# Also LOGO_REQUIRED, for a Logo that was there when the video was asked for.
+VIDEO_LOGO_DELETED_MESSAGE = "This video didn't start. The Brand's Logo was deleted first. Upload a Logo on the Brand's Settings page, or choose another Logo Mode. You weren't charged."
 
 
 def is_content_refusal(provider_text: str) -> bool:
