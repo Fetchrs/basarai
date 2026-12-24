@@ -32,6 +32,8 @@ export function useGenerationHistory(
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [activeCursor, setActiveCursor] = useState<string | null>(initialCursor ?? null)
   const fetchIdRef = useRef(0)
+  // How far the list goes, and for which Brand and filters: `loadPages` changes with those.
+  const shownRef = useRef<{ loadPages: unknown; cursor: string | null } | null>(null)
 
   const requestPage = useCallback(
     async (cursor: string | null) => {
@@ -67,7 +69,10 @@ export function useGenerationHistory(
         setItems((prev) => (append ? [...prev, ...page.items] : page.items))
         setCounts(page.counts)
         setNextCursor(page.next_cursor)
-        if (append && cursor) setActiveCursor(cursor)
+        if (append && cursor) {
+          setActiveCursor(cursor)
+          if (shownRef.current) shownRef.current.cursor = cursor
+        }
         return true
       } catch (err) {
         if (fetchIdRef.current !== fetchId) return false
@@ -145,8 +150,12 @@ export function useGenerationHistory(
   }, [activeCursor, loadPages])
 
   useEffect(() => {
-    const id = ++fetchIdRef.current
     const cursorToRestore = initialCursor ?? null
+    const shown = shownRef.current
+    // The address only caught up with "Load more", so the list already goes that far.
+    if (shown?.loadPages === loadPages && shown.cursor === cursorToRestore) return
+    shownRef.current = { loadPages, cursor: cursorToRestore }
+    const id = ++fetchIdRef.current
     setNextCursor(null)
     setActiveCursor(cursorToRestore)
     loadPages(cursorToRestore, id)
