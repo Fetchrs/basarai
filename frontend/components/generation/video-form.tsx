@@ -1,12 +1,12 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Clapperboard, Loader2 } from 'lucide-react'
 import { DownloadButton } from '@/components/generation/download-button'
 import { ErrorMessage } from '@/components/generation/error-message'
 import { LogoModeSelector } from '@/components/generation/logo-mode-selector'
-import { NoKeyNotice } from '@/components/generation/no-key-notice'
 import { PromptInput } from '@/components/generation/prompt-input'
+import { VideoAccessNotice } from '@/components/generation/video-access-notice'
 import { VideoPresetSelector } from '@/components/generation/video-preset-selector'
 import { VideoStage } from '@/components/generation/video-stage'
 import { Button } from '@/components/ui/button'
@@ -14,6 +14,7 @@ import { Eyebrow } from '@/components/ui/eyebrow'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useActiveKeys } from '@/hooks/use-active-keys'
 import { useGenerate } from '@/hooks/use-generate'
+import { apiRequest } from '@/lib/api'
 import { PLATFORM_PRESETS } from '@/lib/presets'
 import { costEstimateText, VIDEO_LENGTHS, videoCostEstimateUsd, videoLengthLabel } from '@/lib/video'
 import type { LogoMode, VideoLength, VideoPreset } from '@/types'
@@ -29,18 +30,37 @@ export function VideoForm({ brandId, brandHasLogo }: VideoFormProps) {
   const [length, setLength] = useState<VideoLength>(8)
   const [logoMode, setLogoMode] = useState<LogoMode>('none')
 
-  const { activeKeys, loading: keysLoading, error: keysError } = useActiveKeys(brandId)
+  const {
+    activeKeys, loading: keysLoading, error: keysError, refetch: refetchKeys,
+  } = useActiveKeys(brandId)
   const { state, generate, reset } = useGenerate(brandId, 'generate-video')
 
   const trimmedLen = prompt.trim().length
   const submitting = state.status === 'submitting'
-  const disabled =
-    submitting || trimmedLen < 3 || trimmedLen > 4000 || !activeKeys.geminiActive
+  const canMakeVideos = activeKeys.geminiActive && !activeKeys.geminiKeyWithoutVideo
+  const noAccess = !keysLoading && !keysError && !canMakeVideos
+  const fieldsDisabled = submitting || noAccess
+  const disabled = submitting || trimmedLen < 3 || trimmedLen > 4000 || !canMakeVideos
 
   const presetInfo = PLATFORM_PRESETS[preset]
   const result = state.status === 'success' ? state.result : null
   const stageStatus = submitting ? 'generating' : result ? 'done' : 'empty'
   const costEstimate = costEstimateText(videoCostEstimateUsd(length))
+
+  // This failure flagged the key, so read the keys again to show the notice.
+  const keyFailed = state.status === 'error' && state.code === 'VIDEO_NOT_AVAILABLE'
+  useEffect(() => {
+    if (keyFailed) refetchKeys()
+  }, [keyFailed, refetchKeys])
+
+  async function checkVideoAccessAgain() {
+    await apiRequest(
+      `/brands/${brandId}/keys/${activeKeys.geminiKeyWithoutVideo}/check-video-access-again`,
+      { method: 'POST' },
+    )
+    if (keyFailed) reset()
+    await refetchKeys()
+  }
 
   // The stage shows the finished video until the form asks for a different one.
   function change(apply: () => void) {
@@ -68,16 +88,23 @@ export function VideoForm({ brandId, brandHasLogo }: VideoFormProps) {
             One short clip from your prompt, made with Gemini.
           </p>
         </div>
+        {noAccess && (
+          <VideoAccessNotice
+            brandId={brandId}
+            hasKey={activeKeys.geminiActive}
+            onCheckAgain={checkVideoAccessAgain}
+          />
+        )}
         <PromptInput
           value={prompt}
           onChange={setPrompt}
           placeholder="Describe the video…"
-          disabled={submitting}
+          disabled={fieldsDisabled}
         />
         <VideoPresetSelector
           value={preset}
           onChange={(next) => change(() => setPreset(next))}
-          disabled={submitting}
+          disabled={fieldsDisabled}
         />
         <div className="flex flex-col gap-2">
           <Eyebrow>Length</Eyebrow>
@@ -87,7 +114,7 @@ export function VideoForm({ brandId, brandHasLogo }: VideoFormProps) {
             value={String(length)}
             onChange={(next) => change(() => setLength(Number(next) as VideoLength))}
             options={VIDEO_LENGTHS.map((l) => ({ value: String(l), label: videoLengthLabel(l) }))}
-            disabled={submitting}
+            disabled={fieldsDisabled}
           />
         </div>
         <LogoModeSelector
@@ -95,11 +122,8 @@ export function VideoForm({ brandId, brandHasLogo }: VideoFormProps) {
           onChange={(next) => change(() => setLogoMode(next))}
           brandHasLogo={brandHasLogo}
           brandId={brandId}
-          disabled={submitting}
+          disabled={fieldsDisabled}
         />
-        {!keysLoading && !keysError && !activeKeys.geminiActive && (
-          <NoKeyNotice provider="gemini" brandId={brandId} />
-        )}
         <Button type="submit" size="lg" className="w-full" disabled={disabled}>
           {submitting ? (
             <>
@@ -114,7 +138,7 @@ export function VideoForm({ brandId, brandHasLogo }: VideoFormProps) {
           )}
         </Button>
         {state.status === 'error' && (
-          <ErrorMessage code={state.code} message={state.message} brandId={brandId} />
+          <ErrorMessage code={state.code} message={state.message} kind="video" brandId={brandId} />
         )}
       </form>
 

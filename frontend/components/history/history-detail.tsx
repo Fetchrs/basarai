@@ -7,11 +7,11 @@ import { PLATFORM_PRESETS } from '@/lib/presets'
 import type { GenerationDetail } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
 import { DownloadButton } from '@/components/generation/download-button'
+import { ErrorMessage } from '@/components/generation/error-message'
 import { DeleteGenerationDialog } from './delete-generation-dialog'
 import { isGenerationFinal, STATUS_BADGE_VARIANT } from '@/lib/generation-poll'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Notice } from '@/components/ui/notice'
 
 interface HistoryDetailProps {
   detail: GenerationDetail
@@ -119,7 +119,12 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
         </div>
 
         {detail.status === 'failed' && detail.error_code && (
-          <Notice variant="danger">{detail.error_message ?? detail.error_code}</Notice>
+          <ErrorMessage
+            code={detail.error_code}
+            message={detail.error_message ?? detail.error_code}
+            kind={detail.kind}
+            brandId={brandId}
+          />
         )}
       </div>
 

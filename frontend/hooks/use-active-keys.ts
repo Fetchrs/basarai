@@ -1,13 +1,11 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { apiRequest } from '@/lib/api'
+import { activeKeysOf, type ActiveKeys } from '@/lib/active-keys'
 import type { ProviderKey } from '@/types'
 
-export interface ActiveKeys {
-  openaiActive: boolean
-  geminiActive: boolean
-}
+const NO_KEYS = activeKeysOf([])
 
 interface UseActiveKeysResult {
   activeKeys: ActiveKeys
@@ -17,34 +15,27 @@ interface UseActiveKeysResult {
 }
 
 export function useActiveKeys(brandId: string): UseActiveKeysResult {
-  const [activeKeys, setActiveKeys] = useState<ActiveKeys>({
-    openaiActive: false,
-    geminiActive: false,
-  })
+  const [activeKeys, setActiveKeys] = useState<ActiveKeys>(NO_KEYS)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  async function load() {
+  const load = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
       const keys = await apiRequest<ProviderKey[]>(`/brands/${brandId}/keys`)
-      setActiveKeys({
-        openaiActive: keys.some(k => k.provider === 'openai' && k.is_active),
-        geminiActive: keys.some(k => k.provider === 'gemini' && k.is_active),
-      })
+      setActiveKeys(activeKeysOf(keys))
     } catch (err) {
-      setActiveKeys({ openaiActive: false, geminiActive: false })
+      setActiveKeys(NO_KEYS)
       setError(err instanceof Error ? err.message : 'Failed to load keys')
     } finally {
       setLoading(false)
     }
-  }
+  }, [brandId])
 
   useEffect(() => {
     load()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [brandId])
+  }, [load])
 
   return { activeKeys, loading, error, refetch: load }
 }
