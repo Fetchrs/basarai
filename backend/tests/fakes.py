@@ -181,6 +181,8 @@ class _Bucket:
 
     def upload(self, path, data, _options=None):
         self.store.note_call()
+        if self.store.refused_upload and path.endswith(self.store.refused_upload):
+            raise FakeStorageError("Storage unavailable")
         self.files[path] = data
         return SimpleNamespace(path=path)
 
@@ -397,6 +399,8 @@ class FakeSupabase:
         }
         self.secrets: dict[str, str] = {}
         self.storage_error: Exception | None = None
+        # Uploads to a path with this ending fail.
+        self.refused_upload: str | None = None
         self.storage = _Storage(self)
         self._owner_locks: dict[str, threading.Lock] = {}
         self._owner_locks_guard = threading.Lock()

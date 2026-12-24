@@ -81,11 +81,15 @@ _SUCCEEDED = GenerationStatusEnum.succeeded.value
 _FAILED = GenerationStatusEnum.failed.value
 IN_PROGRESS_STATUSES = (_PENDING, _PROCESSING)
 PROVIDER_TIMEOUT_SECONDS = 120.0
-# Background work dies with the process. A Generation still in progress this long
-# after it was created has no work left behind it, so it reads as failed.
-STUCK_AFTER = timedelta(seconds=PROVIDER_TIMEOUT_SECONDS + 120)
-# How long Google has to make a video: short of STUCK_AFTER by enough to store the clip.
+# How long Google has to make a video.
 VIDEO_TIMEOUT_SECONDS = 210.0
+# Background work dies with the process. A Generation still in progress this long
+# after it was created has no work left behind it, so it reads as failed. A video
+# gets longer after the Provider: ffmpeg and two uploads come to about two minutes.
+STUCK_AFTER = {
+    GenerationKindEnum.image.value: timedelta(seconds=PROVIDER_TIMEOUT_SECONDS + 120),
+    GenerationKindEnum.video.value: timedelta(seconds=VIDEO_TIMEOUT_SECONDS + 240),
+}
 VIDEO_POLL_SECONDS = 5.0
 # A poll that fails this way says nothing about the video, which Google is still making.
 _POLL_AGAIN_CODES = {"NETWORK", "TIMEOUT", "RATE_LIMITED", "PROVIDER_SERVER_ERROR"}
@@ -276,10 +280,11 @@ def _insert_pending(
     its `length_seconds`, which sets its Cost Estimate.
 
     The database function counts and inserts under a per-owner lock, so parallel
-    starts cannot slip past the limit. Stuck rows (see STUCK_AFTER) don't count.
+    starts cannot slip past the limit. Rows older than an image's STUCK_AFTER don't
+    count, whatever their kind: the function takes one cutoff.
     """
     preset = PLATFORM_PRESETS[preset_id]
-    stuck_before = datetime.now(UTC) - STUCK_AFTER
+    stuck_before = datetime.now(UTC) - STUCK_AFTER[GenerationKindEnum.image.value]
     rows = (
         client.rpc(
             "insert_pending_generation",
@@ -488,8 +493,16 @@ def _store_video(
     folder = f"brands/{brand.id}/generations/{row['id']}"
     video_path, poster_path = f"{folder}.mp4", f"{folder}.jpg"
     bucket = client.storage.from_(settings.VIDEO_STORAGE_BUCKET)
-    bucket.upload(poster_path, poster, {"content-type": "image/jpeg", "upsert": "false"})
-    bucket.upload(video_path, video, {"content-type": "video/mp4", "upsert": "false"})
+    try:
+        bucket.upload(poster_path, poster, {"content-type": "image/jpeg", "upsert": "false"})
+        bucket.upload(video_path, video, {"content-type": "video/mp4", "upsert": "false"})
+    except Exception:
+        # Both paths: an upload that timed out here may still have been stored.
+        try:
+            bucket.remove([video_path, poster_path])
+        except Exception:  # noqa: BLE001 - the upload's own error matters more
+            logger.warning("could not remove files of a failed video generation_id=%s", row["id"])
+        raise
     if not _finish(
         client, brand, row, active_key, {"video_path": video_path, "poster_path": poster_path}
     ):
@@ -652,18 +665,20 @@ def read_image(client: Client, row: dict) -> bytes:
 
 def fail_stuck_generations(client: Client, brand: OwnedBrand) -> None:
     """Mark the Brand's Generations in progress for longer than STUCK_AFTER as failed."""
-    cutoff = datetime.now(UTC) - STUCK_AFTER
-    stuck = (
-        client.table("generations")
-        .update(_failure(STUCK_ERROR_CODE, STUCK_ERROR_MESSAGE))
-        .eq("brand_id", brand.id)
-        .in_("status", list(IN_PROGRESS_STATUSES))
-        .lt("created_at", cutoff.isoformat())
-        .execute()
-        .data
-    )
-    for row in stuck or []:
-        logger.warning("generation stuck, marked failed generation_id=%s", row["id"])
+    for kind, stuck_after in STUCK_AFTER.items():
+        cutoff = datetime.now(UTC) - stuck_after
+        stuck = (
+            client.table("generations")
+            .update(_failure(STUCK_ERROR_CODE, STUCK_ERROR_MESSAGE))
+            .eq("brand_id", brand.id)
+            .eq("kind", kind)
+            .in_("status", list(IN_PROGRESS_STATUSES))
+            .lt("created_at", cutoff.isoformat())
+            .execute()
+            .data
+        )
+        for row in stuck or []:
+            logger.warning("generation stuck, marked failed generation_id=%s", row["id"])
 
 
 def delete_generation(client: Client, brand: OwnedBrand, generation_id: UUID | str) -> None:
@@ -774,7 +789,7 @@ def _is_stuck(row: dict) -> bool:
     if row["status"] not in IN_PROGRESS_STATUSES:
         return False
     created_at = datetime.fromisoformat(row["created_at"])
-    return datetime.now(UTC) - created_at > STUCK_AFTER
+    return datetime.now(UTC) - created_at > STUCK_AFTER[row["kind"]]
 
 
 def _touch_key(client: Client, key_id: str, now_iso: str) -> None:

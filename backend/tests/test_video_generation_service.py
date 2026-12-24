@@ -223,6 +223,47 @@ async def test_a_clip_that_cannot_be_read_marks_the_video_failed(db, brand, key)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [".jpg", ".mp4"])
+async def test_a_failed_upload_leaves_no_files(db, brand, key, refused):
+    db.refused_upload = refused
+
+    row = await _run(db, brand, FakeOmni([DONE], clip=mp4()))
+
+    assert row["status"] == "failed"
+    assert db.videos == {}
+
+
+@pytest.mark.asyncio
+async def test_a_video_read_while_it_is_stored_late_still_succeeds(db, brand, key):
+    omni = FakeOmni([DONE], clip=mp4())
+
+    def finish_at_the_provider_timeout(_interaction_id):
+        # Google used all its time, and storing the clip then took another minute.
+        [row] = db.rows("generations")
+        row["created_at"] = ago(seconds=generations.VIDEO_TIMEOUT_SECONDS + 60)
+        generations.get_generation(db, brand, row["id"])
+        generations.list_generations(db, brand)
+
+    omni.on_get = finish_at_the_provider_timeout
+    row = await _run(db, brand, omni)
+
+    assert row["status"] == "succeeded"
+
+
+def test_a_video_whose_work_is_gone_reads_as_failed(db, brand):
+    lost = [
+        db.add_generation(
+            brand.id, kind="video", status="processing", image_path=None, completed_at=None,
+            created_at=ago(minutes=10),
+        )
+        for _ in range(2)
+    ]
+
+    assert generations.get_generation(db, brand, lost[0]["id"])["error_code"] == "INTERRUPTED"
+    assert {r["error_code"] for r in generations.list_generations(db, brand).rows} == {"INTERRUPTED"}
+
+
+@pytest.mark.asyncio
 async def test_a_video_deleted_while_running_leaves_no_files(db, brand, key):
     omni = FakeOmni([DONE], clip=mp4())
     omni.on_get = lambda _id: db.rows("generations").clear()
