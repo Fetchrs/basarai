@@ -49,6 +49,7 @@ from app.services.errors import (
     InvalidInputError,
     LogoRequiredError,
     MissingProviderKeyError,
+    NoVideoAccessError,
     StorageFailedError,
     parse_input,
 )
@@ -249,6 +250,8 @@ async def start_video_generation(
     body = parse_input(GenerateVideoRequest, request)
     provider = ProviderEnum.gemini
     active_key = await asyncio.to_thread(_active_key, client, brand.id, provider.value)
+    if active_key["no_video_access_at"]:
+        raise NoVideoAccessError()
 
     row = await asyncio.to_thread(
         _insert_pending,
@@ -352,7 +355,7 @@ async def _make_video(
                 interaction_id = await omni.create(
                     api_key=api_key,
                     model=row["model"],
-                    prompt=compose_video_prompt(row["prompt"]),
+                    prompt=await asyncio.to_thread(_video_prompt, client, brand, row),
                     aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
                     length_seconds=row["length_seconds"],
                 )
@@ -394,6 +397,9 @@ async def _failures_marked(client: Client, brand: OwnedBrand, row: dict) -> Asyn
     try:
         yield
     except ProviderError as e:
+        # First, so whoever sees the failure also sees the flag.
+        if e.code == "VIDEO_NOT_AVAILABLE":
+            await asyncio.to_thread(_flag_key_without_video, client, row)
         await asyncio.to_thread(_mark_failed, client, generation_id, e.code, e.user_message)
         logger.info(
             "generate failed code=%s generation_id=%s brand_id=%s",
@@ -427,6 +433,15 @@ def _claim_video(client: Client, row: dict, active_key: dict) -> str | None:
         .data
     )
     return api_key if claimed else None
+
+
+def _video_prompt(client: Client, brand: OwnedBrand, row: dict) -> str:
+    """The prompt Omni gets: the User's request, shaped by the Brand Kit."""
+    return compose_video_prompt(
+        user_prompt=row["prompt"],
+        brand_context=brand_kits.prompt_context(client, brand),
+        aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
+    )
 
 
 def _claim(client: Client, brand: OwnedBrand, row: dict, active_key: dict) -> dict | None:
@@ -839,6 +854,25 @@ def _touch_key(client: Client, key_id: str, now_iso: str) -> None:
         client.table("provider_keys").update({"last_used_at": now_iso}).eq("id", key_id).execute()
     except Exception:  # noqa: BLE001 - best effort, logged
         logger.warning("Failed to update last_used_at for key %s (non-critical)", key_id)
+
+
+def _flag_key_without_video(client: Client, row: dict) -> None:
+    """Remember that the Brand's Gemini key can't make videos.
+
+    A key added after the video started is a different one, so it stays unflagged.
+    """
+    try:
+        (
+            client.table("provider_keys")
+            .update({"no_video_access_at": datetime.now(UTC).isoformat()})
+            .eq("brand_id", row["brand_id"])
+            .eq("provider", row["provider"])
+            .eq("is_active", True)
+            .lt("created_at", row["created_at"])
+            .execute()
+        )
+    except Exception:  # noqa: BLE001 - best effort, logged
+        logger.warning("could not flag the key without video access generation_id=%s", row["id"])
 
 
 def _is_already_missing_storage_error(exc: Exception) -> bool:

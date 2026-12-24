@@ -61,6 +61,7 @@ def _key_response(row: dict) -> ProviderKeyResponse:
         is_valid=row.get("is_valid"),
         last_validated_at=row.get("last_validated_at"),
         last_validation_error=row.get("last_validation_error"),
+        no_video_access_at=row.get("no_video_access_at"),
         created_at=row["created_at"],
     )
 
@@ -193,6 +194,28 @@ async def validate_key(
         error=error_message,
         key_id=str(key_id),
     )
+
+
+@router.post("/{key_id}/check-video-access-again", response_model=ProviderKeyResponse)
+async def check_video_access_again(
+    brand_id: UUID,
+    key_id: UUID,
+    current_user: User = Depends(get_current_user),
+):
+    """Forget that the key can't make videos, so the next video tries it again.
+
+    Doesn't call Google: only making a video shows whether a key can, and that costs money.
+    """
+    _get_brand_or_404(brand_id, current_user.id)
+    _get_key_or_404(brand_id, key_id)
+    result = (
+        get_service_client()
+        .table("provider_keys")
+        .update({"no_video_access_at": None})
+        .eq("id", str(key_id))
+        .execute()
+    )
+    return _key_response(result.data[0])
 
 
 @router.patch("/{key_id}/activate", response_model=ProviderKeyResponse)

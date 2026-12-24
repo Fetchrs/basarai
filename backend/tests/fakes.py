@@ -133,6 +133,7 @@ _COLUMN_DEFAULTS = {
         "kind": "image",
         "warnings": [],
     },
+    "provider_keys": {"last_used_at": None, "no_video_access_at": None},
 }
 
 
@@ -351,6 +352,10 @@ class _Rpc:
     def execute(self):
         if self.fn == "read_vault_secret":
             return SimpleNamespace(data=self.store.secrets.get(self.params["secret_id"]))
+        if self.fn == "insert_vault_secret":
+            secret_id = str(uuid4())
+            self.store.secrets[secret_id] = self.params["secret"]
+            return SimpleNamespace(data=secret_id)
         if self.fn == "insert_pending_generation":
             return SimpleNamespace(data=self._insert_pending_generation())
         raise NotImplementedError(self.fn)
@@ -492,12 +497,13 @@ class FakeSupabase:
         secret_id = str(uuid4())
         self.secrets[secret_id] = secret
         row = {
+            **_COLUMN_DEFAULTS["provider_keys"],
             "id": str(uuid4()),
             "brand_id": brand_id,
             "provider": provider,
             "is_active": True,
             "vault_secret_id": secret_id,
-            "last_used_at": None,
+            "created_at": _now(),
         }
         self.rows("provider_keys").append(row)
         return dict(row)

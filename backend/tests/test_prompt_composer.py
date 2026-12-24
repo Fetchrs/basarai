@@ -1,10 +1,14 @@
-from app.services.presets import PLATFORM_PRESETS
+import pytest
+
+from app.models.kit import ToneEnum
+from app.services.presets import PLATFORM_PRESETS, PRESET_TO_ASPECT_RATIO
 from app.services.prompt_composer import (
     PLATFORM_NOTES,
     TONE_STYLE_MAP,
     BrandContext,
     PlatformContext,
     compose_full_prompt,
+    compose_video_prompt,
 )
 
 USER_PROMPT = "A modern minimal office"
@@ -248,3 +252,145 @@ def test_logo_none_mode():
         brand_has_logo=True,
     )
     assert "LOGO" not in result
+
+
+# --- Video prompts ---
+
+
+def _video_prompt(brand_context=None, aspect_ratio="9:16", user_prompt=USER_PROMPT) -> str:
+    return compose_video_prompt(
+        user_prompt=user_prompt, brand_context=brand_context, aspect_ratio=aspect_ratio
+    )
+
+
+def test_a_video_prompt_goes_from_role_to_brand_to_composition_to_the_request():
+    result = _video_prompt(SAMPLE_BRAND)
+
+    assert result.startswith("You are a professional social media video director.")
+    assert (
+        result.index("=== BRAND IDENTITY ===")
+        < result.index("=== COMPOSITION ===")
+        < result.index("=== VIDEO REQUEST ===")
+    )
+    assert result.endswith(f"=== VIDEO REQUEST ===\n{USER_PROMPT}")
+
+
+@pytest.mark.parametrize("brand_context", [None, SAMPLE_BRAND], ids=["no kit", "full kit"])
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "one continuous shot, no cuts",
+        "never reproduce them",
+        "No one speaks unless the request asks for speech",
+        "Don't put any words on screen unless the request asks for them, and spell them exactly.",
+    ],
+    ids=["one shot", "section headers", "no speech", "no words"],
+)
+def test_every_video_prompt_keeps_the_rules_for_all_clips(rule, brand_context):
+    assert rule in _video_prompt(brand_context)
+
+
+def test_a_video_prompt_without_a_brand_kit_has_no_brand_section():
+    assert "BRAND IDENTITY" not in _video_prompt(None)
+
+
+@pytest.mark.parametrize(
+    ("aspect_ratio", "note"),
+    [
+        (
+            "9:16",
+            (
+                "Full-screen vertical. Keep the subject in the middle, away from the top "
+                "and bottom, where the app's buttons sit."
+            ),
+        ),
+        (
+            "16:9",
+            "Landscape. Keep the subject large and clear, since it is often watched small.",
+        ),
+    ],
+    ids=["vertical", "landscape"],
+)
+def test_a_video_prompt_has_the_composition_note_of_its_shape_only(aspect_ratio, note):
+    result = _video_prompt(aspect_ratio=aspect_ratio)
+
+    composition = result.split("=== COMPOSITION ===\n")[1].split("\n\n===")[0]
+    assert composition == note
+
+
+def test_every_video_preset_has_a_composition_note():
+    video_presets = [key for key, preset in PLATFORM_PRESETS.items() if preset.kind == "video"]
+    for preset_id in video_presets:
+        assert "=== COMPOSITION ===" in _video_prompt(
+            aspect_ratio=PRESET_TO_ASPECT_RATIO[preset_id]
+        )
+
+
+@pytest.mark.parametrize(
+    ("tone", "motion_and_sound"),
+    [
+        ("formal", ["steady, slow camera", "calm pacing", "ambient or orchestral"]),
+        ("casual", ["handheld camera", "easy pacing", "acoustic"]),
+        ("playful", ["energetic camera", "lively pacing", "upbeat"]),
+        ("professional", ["smooth, controlled camera", "measured pacing", "modern"]),
+        ("friendly", ["gentle camera", "relaxed pacing", "warm"]),
+    ],
+)
+def test_each_tone_sets_a_videos_default_motion_and_sound(tone, motion_and_sound):
+    result = _video_prompt(BrandContext(name="Acme", tone=tone))
+
+    [line] = [li for li in result.splitlines() if li.startswith("Motion and sound")]
+    assert "unless the request says otherwise" in line
+    for words in motion_and_sound:
+        assert words in line
+
+
+def test_every_brand_kit_tone_has_a_video_line():
+    for tone in ToneEnum:
+        assert "Motion and sound" in _video_prompt(BrandContext(name="Acme", tone=tone.value))
+
+
+def test_a_video_prompt_describes_the_brand_from_its_kit():
+    result = _video_prompt(SAMPLE_BRAND)
+
+    assert "Brand: Acme" in result
+    assert 'Tagline, as context only: "Build the future"' in result
+    assert "Visual style: Polished and trustworthy." in result
+    assert "Target audience: startup founders aged 25-40" in result
+    assert "AVOID" in result
+    assert "cheap, discount, budget" in result
+
+
+def test_a_video_prompt_leaves_out_unanswered_kit_questions():
+    result = _video_prompt(BrandContext(name="Acme"))
+
+    brand_section = result.split("=== BRAND IDENTITY ===\n")[1].split("\n\n===")[0]
+    assert brand_section == "Brand: Acme"
+
+
+@pytest.mark.parametrize(
+    ("hex_code", "name"),
+    [
+        ("#2563EB", "bright blue"),
+        ("#1E3A8A", "navy blue"),
+        ("#000000", "black"),
+        ("#FFFFFF", "white"),
+        ("#FF0000", "bright red"),
+        ("#FF7F50", "coral"),
+        ("#D4AF37", "golden yellow"),
+        ("#333333", "charcoal gray"),
+        ("#004225", "dark green"),
+        ("#ffc0cb", "light pink"),
+    ],
+)
+def test_a_video_prompt_names_a_brand_color_instead_of_its_hex(hex_code, name):
+    result = _video_prompt(BrandContext(name="Acme", colors=[hex_code]))
+
+    assert f"Brand colors: {name} — incorporate these as the dominant palette." in result
+    assert hex_code.lstrip("#").lower() not in result.lower()
+
+
+def test_brand_colors_with_the_same_name_are_named_once_in_order():
+    context = BrandContext(name="Acme", colors=["#FFFFFF", "#2563EB", "#1D4ED8"])
+
+    assert "Brand colors: white, bright blue —" in _video_prompt(context)

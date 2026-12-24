@@ -59,6 +59,7 @@ export interface ProviderKey {
   is_valid: boolean | null
   last_validated_at: string | null
   last_validation_error: string | null
+  no_video_access_at: string | null
   created_at: string
 }
 
