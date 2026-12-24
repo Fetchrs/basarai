@@ -24,3 +24,5 @@ coverage
 .mypy_cache
 supabase/.branches
 supabase/.temp
+frontend/.env.e2e.local
+frontend/.e2e

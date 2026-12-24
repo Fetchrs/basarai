@@ -13,3 +13,19 @@ Default five-role vocabulary: `needs-triage`, `needs-info`, `ready-for-agent`, `
 
 Single-context: root `GLOSSARY.md` + `docs/adr/`, created lazily. See `docs/agents/domain.md`.
 
+
+## Using Basar in a browser (e2e)
+
+Basar uses [e2e](https://e2e.com) to open the app and use it like a User does.
+
+**If a User can see the change, you are not done until you open Basar, try it yourself, and put the recording in the PR.** Try it on a build that contains the change. Record with `start_recording` and `stop_recording`, then attach the file `stop_recording` returns with `gh pr create --attach <file>` (or `gh pr edit --attach <file>` on an open PR). The repo is public and recordings are not masked, so start recording after login and keep keys and private data off screen.
+
+- **Live browser:** the `e2e` MCP server in `.mcp.json`. Call `open_session` with a `path` such as `/login`. Type the password with `type_secret`, which keeps its value hidden.
+- **Tests:** `cd frontend && npm run test:e2e`. They live in `frontend/tests/*.e2e.ts`.
+- **Guide:** in `frontend/`, run `npx e2e guide mcp` before using the live browser and `npx e2e guide writing-tests` before writing a test. No model is configured, so write steps with `screen` and `expect`; `agent.*` steps fail.
+
+Start the app first; e2e does not start it. The default is `http://localhost:3001` (`make up`), which shows the code as of the last build. To see newer code, run `make restart`, or run the dev servers and set `APP_URL=http://localhost:3000`. The live browser reads `APP_URL` from the environment the agent was started in.
+
+The test user's email and password go in `frontend/.env.e2e.local` (gitignored) as `BASAR_TEST_EMAIL` and `BASAR_TEST_PASSWORD`. A person fills them in; when they are blank, the login test fails with `AUTH_CREDENTIAL_UNAVAILABLE`, so ask for them.
+
+The test user works on real data: Brands are saved to the hosted Supabase project, and creating a Generation bills the Brand's own Provider account. Ask before creating a Generation.
