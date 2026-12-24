@@ -20,22 +20,26 @@ import { videoBlock } from '@/lib/active-keys'
 import { apiRequest } from '@/lib/api'
 import { PLATFORM_PRESETS } from '@/lib/presets'
 import { cropWarning, type StartImage } from '@/lib/start-image'
-import { costEstimateText, VIDEO_LENGTHS, videoCostEstimateUsd, videoLengthLabel } from '@/lib/video'
-import type { LogoMode, VideoLength, VideoPreset } from '@/types'
+import { costEstimateText, videoLengthLabel } from '@/lib/video'
+import type { LogoMode, VideoLength, VideoLengthChoice, VideoPreset } from '@/types'
 
 interface VideoFormProps {
   brandId: string
   brandHasLogo: boolean
+  /** The lengths on offer. */
+  lengths: VideoLengthChoice[]
   initialStartImage: StartImage | null
   /** Whether the form is on screen. */
   shown: boolean
 }
 
-export function VideoForm({ brandId, brandHasLogo, initialStartImage, shown }: VideoFormProps) {
+export function VideoForm({
+  brandId, brandHasLogo, lengths, initialStartImage, shown,
+}: VideoFormProps) {
   const [prompt, setPrompt] = useState('')
   const [startImage, setStartImage] = useState(initialStartImage)
   const [preset, setPreset] = useState<VideoPreset>('instagram_reel')
-  const [length, setLength] = useState<VideoLength>(8)
+  const [seconds, setSeconds] = useState<VideoLength>(8)
   const [logoMode, setLogoMode] = useState<LogoMode>('none')
 
   const {
@@ -50,9 +54,10 @@ export function VideoForm({ brandId, brandHasLogo, initialStartImage, shown }: V
   const disabled = fieldsDisabled || keysLoading || trimmedLen < 3 || trimmedLen > 4000
 
   const presetInfo = PLATFORM_PRESETS[preset]
+  const length = lengths.find((choice) => choice.seconds === seconds) ?? lengths[0]
   const result = state.status === 'success' ? state.result : null
   const stageStatus = submitting ? 'generating' : result ? 'done' : 'empty'
-  const costEstimate = costEstimateText(videoCostEstimateUsd(length))
+  const costEstimate = costEstimateText(length.cost_estimate_usd)
 
   // This failure flagged the key, so read the keys again to show the notice.
   const keyFailed = state.status === 'error' && state.code === 'VIDEO_NOT_AVAILABLE'
@@ -81,7 +86,7 @@ export function VideoForm({ brandId, brandHasLogo, initialStartImage, shown }: V
     await generate({
       prompt: prompt.trim(),
       platform_preset: preset,
-      length_seconds: length,
+      length_seconds: length.seconds,
       start_image_generation_id: startImage?.id ?? null,
       logo_mode: logoMode,
     })
@@ -130,9 +135,9 @@ export function VideoForm({ brandId, brandHasLogo, initialStartImage, shown }: V
           <SegmentedControl
             aria-label="Length"
             className="self-start"
-            value={String(length)}
-            onChange={(next) => change(() => setLength(Number(next) as VideoLength))}
-            options={VIDEO_LENGTHS.map((l) => ({ value: String(l), label: videoLengthLabel(l) }))}
+            value={String(length.seconds)}
+            onChange={(next) => change(() => setSeconds(Number(next) as VideoLength))}
+            options={lengths.map((l) => ({ value: String(l.seconds), label: videoLengthLabel(l) }))}
             disabled={fieldsDisabled}
           />
         </div>
@@ -166,7 +171,7 @@ export function VideoForm({ brandId, brandHasLogo, initialStartImage, shown }: V
         <VideoStage
           status={stageStatus}
           preset={presetInfo}
-          length={length}
+          length={length.seconds}
           brandId={brandId}
           videoUrl={result?.video_url}
           videoLabel={result?.prompt}
@@ -177,7 +182,7 @@ export function VideoForm({ brandId, brandHasLogo, initialStartImage, shown }: V
           ))}
         <div className="flex items-start justify-between gap-3">
           <p className="font-mono text-[12px] text-muted-foreground">
-            {presetInfo.width} × {presetInfo.height} · {length}s · Gemini · {costEstimate}
+            {presetInfo.width} × {presetInfo.height} · {length.seconds}s · Gemini · {costEstimate}
           </p>
           <DownloadButton
             fileUrl={result?.video_url ?? null}

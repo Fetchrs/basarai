@@ -1,24 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { costEstimateText, elapsedText, videoCostEstimateUsd, videoLengthLabel } from './video'
-import type { VideoLength } from '@/types'
+import { costEstimateText, elapsedText, videoLengthLabel } from './video'
 
-describe('Cost Estimate text', () => {
-  it.each<[VideoLength, string]>([
-    [4, '≈ $0.28'],
-    [8, '≈ $0.56'],
-    [12, '≈ $0.83'],
-  ])('of a %i second video is %s', (length, text) => {
-    expect(costEstimateText(videoCostEstimateUsd(length))).toBe(text)
+describe('costEstimateText', () => {
+  it.each([
+    [0.28, '≈ $0.28'],
+    [0.5, '≈ $0.50'],
+    [12, '≈ $12.00'],
+  ])('shows %f dollars as %s', (usd, text) => {
+    expect(costEstimateText(usd)).toBe(text)
   })
 })
 
 describe('videoLengthLabel', () => {
-  it.each<[VideoLength, string]>([
-    [4, '4s ≈ $0.28'],
-    [8, '8s ≈ $0.56'],
-    [12, '12s ≈ $0.83'],
-  ])('shows a %i second video with its Cost Estimate', (length, label) => {
-    expect(videoLengthLabel(length)).toBe(label)
+  it('shows a length with the Cost Estimate Basar gave for it', () => {
+    expect(videoLengthLabel({ seconds: 8, cost_estimate_usd: 0.99 })).toBe('8s ≈ $0.99')
   })
 })
 

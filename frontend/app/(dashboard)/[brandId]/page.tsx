@@ -3,7 +3,7 @@ import { notFound, redirect } from 'next/navigation'
 import { auth } from '@clerk/nextjs/server'
 import { GeneratePage } from '@/components/generation/generate-page'
 import type { StartImage } from '@/lib/start-image'
-import type { Brand, GenerationDetail } from '@/types'
+import type { Brand, GenerationDetail, VideoLengthChoice } from '@/types'
 
 async function getServerApiUrl(path: string) {
   const serverBase = process.env.NEXT_SERVER_API_URL || process.env.NEXT_PUBLIC_API_URL
@@ -55,6 +55,13 @@ async function loadBrand(brandId: string): Promise<Brand> {
   return payload as Brand
 }
 
+/** The lengths a video can have, each with its Cost Estimate. */
+async function loadVideoLengths(): Promise<VideoLengthChoice[]> {
+  const response = await fetchFromApi('/generation-options')
+  if (!response.ok) throw new Error('Failed to load the video lengths')
+  return (await response.json()).video_lengths
+}
+
 /** The image an address asks to start a video from, or null if it can't be a Start Image. */
 async function loadStartImage(brandId: string, imageId: string): Promise<StartImage | null> {
   const response = await fetchFromApi(
@@ -79,15 +86,19 @@ export default async function BrandGeneratorPage({
 }) {
   const { brandId } = params
   const imageId = searchParams.start_image
-  const [brand, startImage] = await Promise.all([
+  const [brand, videoLengths, startImage] = await Promise.all([
     loadBrand(brandId),
+    loadVideoLengths(),
     typeof imageId === 'string' && imageId ? loadStartImage(brandId, imageId) : null,
   ])
   return (
     <GeneratePage
+      // Another Start Image, or none, begins a new page: the address alone decides.
+      key={startImage?.id ?? 'none'}
       brandId={brandId}
       brandName={brand.name}
       brandHasLogo={Boolean(brand.logo_url)}
+      videoLengths={videoLengths}
       startImage={startImage}
     />
   )

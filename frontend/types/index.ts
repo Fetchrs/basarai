@@ -138,6 +138,12 @@ export type PlatformPreset = ImagePreset | VideoPreset
 
 export type VideoLength = 4 | 8 | 12
 
+/** A length a video can have, with its Cost Estimate. */
+export interface VideoLengthChoice {
+  seconds: VideoLength
+  cost_estimate_usd: number
+}
+
 export interface GenerateRequest {
   prompt: string
   provider: Provider
