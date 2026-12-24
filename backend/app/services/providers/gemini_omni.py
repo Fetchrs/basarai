@@ -63,13 +63,16 @@ class GeminiOmni:
         prompt: str,
         aspect_ratio: str,
         length_seconds: int,
+        start_image: InlineImage | None = None,
         logo: InlineImage | None = None,
     ) -> str:
         """Start a 720p video; returns the interaction id while Google makes it.
 
+        `start_image` becomes the video's first frame, center-cropped to its shape.
         `logo` is shown to the model as a reference image. When Google refuses what it
         was sent, this raises InputRefusedError.
         """
+        images = [_image_part(image) for image in (start_image, logo) if image is not None]
         logger.info(
             "gemini_omni create: model=%s aspect_ratio=%s length_seconds=%d",
             model, aspect_ratio, length_seconds,
@@ -80,7 +83,7 @@ class GeminiOmni:
             api_key,
             json={
                 "model": model,
-                "input": prompt if logo is None else [_image_part(logo), _text_part(prompt)],
+                "input": [*images, _text_part(prompt)] if images else prompt,
                 "response_format": {
                     "type": "video",
                     "aspect_ratio": aspect_ratio,

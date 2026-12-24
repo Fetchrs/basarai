@@ -77,6 +77,32 @@ async def test_create_shows_the_logo_before_the_prompt():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("logo", "logo_parts"),
+    [
+        (None, []),
+        (
+            InlineImage(b"logo-bytes", "image/webp"),
+            [{"type": "image", "data": "bG9nby1ieXRlcw==", "mime_type": "image/webp"}],
+        ),
+    ],
+    ids=["alone", "with the Logo"],
+)
+async def test_create_sends_the_start_image_before_everything_else(logo, logo_parts):
+    seen = []
+    omni = _answering(200, {"id": "int_1", "status": "in_progress"}, seen)
+
+    await _create(omni, start_image=InlineImage(b"first-frame", "image/png"), logo=logo)
+
+    [request] = seen
+    assert json.loads(request.content)["input"] == [
+        {"type": "image", "data": "Zmlyc3QtZnJhbWU=", "mime_type": "image/png"},
+        *logo_parts,
+        {"type": "text", "text": "A cosy café"},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("status", "google_code", "refused"),
     [
         (400, "invalid_request", True),
