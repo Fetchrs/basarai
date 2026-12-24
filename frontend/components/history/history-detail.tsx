@@ -2,13 +2,15 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, Clapperboard, ImageIcon, Loader2 } from 'lucide-react'
 import { PLATFORM_PRESETS } from '@/lib/presets'
+import { costEstimateText } from '@/lib/video'
 import type { GenerationDetail } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
 import { DownloadButton } from '@/components/generation/download-button'
 import { ErrorMessage } from '@/components/generation/error-message'
 import { DeleteGenerationDialog } from './delete-generation-dialog'
+import { StartImageLine } from './start-image-line'
 import { isGenerationFinal, STATUS_BADGE_VARIANT } from '@/lib/generation-poll'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -24,6 +26,9 @@ interface HistoryDetailProps {
 export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted }: HistoryDetailProps) {
   const preset = PLATFORM_PRESETS[detail.platform_preset]
   const backHref = `/${brandId}/history${backSearch ? `?${backSearch}` : ''}`
+  const isVideo = detail.kind === 'video'
+  const running = !isGenerationFinal(detail.status)
+  const KindIcon = isVideo ? Clapperboard : ImageIcon
   const [dialogOpen, setDialogOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -70,18 +75,26 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
       )}
 
       {detail.video_url && (
-        <video
-          src={detail.video_url}
-          aria-label={detail.prompt}
-          className="mx-auto max-h-[70vh] max-w-full rounded-xl border border-[rgba(15,23,42,.10)] shadow-art"
-          controls
-          playsInline
-        />
+        <div className="flex justify-center overflow-hidden rounded-xl bg-slate-950 shadow-art">
+          <video
+            src={detail.video_url}
+            poster={detail.poster_url ?? undefined}
+            width={detail.width}
+            height={detail.height}
+            aria-label={detail.prompt}
+            className={detail.height > detail.width ? 'max-h-[620px] w-auto' : 'w-full'}
+            controls
+            playsInline
+          />
+        </div>
       )}
 
-      {!isGenerationFinal(detail.status) && (
-        <div className="flex min-h-64 items-center justify-center rounded-lg border border-dashed bg-surface-sunken p-6 text-center text-[13px] text-muted-foreground">
-          This Generation is still being made. This page updates when it finishes.
+      {running && (
+        <div className="flex min-h-64 flex-col items-center justify-center gap-2 rounded-lg border border-dashed bg-surface-sunken p-6 text-center text-[13px] text-muted-foreground">
+          <Loader2 className="h-5 w-5 animate-spin" aria-hidden />
+          {isVideo
+            ? 'This video is still being made. Usually under a minute, sometimes a few. This page updates when it finishes.'
+            : 'This Generation is still being made. This page updates when it finishes.'}
         </div>
       )}
 
@@ -98,6 +111,10 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
         </div>
 
         <div className="flex flex-wrap gap-2">
+          <Badge variant="muted" className="gap-1 normal-case tracking-normal">
+            <KindIcon className="h-3 w-3" aria-hidden />
+            {isVideo ? 'Video' : 'Image'}
+          </Badge>
           <Badge variant="muted" className="normal-case tracking-normal">{detail.provider}</Badge>
           <Badge variant="muted" className="normal-case tracking-normal">{preset?.label ?? detail.platform_preset}</Badge>
           <Badge
@@ -110,13 +127,30 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           <Meta label="Model" value={detail.model} />
-          <Meta label="Dimensions" value={`${detail.width} × ${detail.height}`} mono />
-          <Meta label="Logo mode" value={detail.logo_mode.replace('_', ' ')} />
+          <Meta label="Size" value={`${detail.width} × ${detail.height}`} mono />
+          {detail.length_seconds !== null && (
+            <Meta label="Length" value={`${detail.length_seconds} seconds`} />
+          )}
+          {detail.cost_estimate_usd !== null && (
+            <Meta
+              label="Cost Estimate"
+              value={`${costEstimateText(detail.cost_estimate_usd)} on your Gemini bill`}
+            />
+          )}
+          <Meta label="Logo Mode" value={detail.logo_mode.replace('_', ' ')} />
           <Meta label="Created" value={new Date(detail.created_at).toLocaleString()} />
           {detail.completed_at && (
             <Meta label="Completed" value={new Date(detail.completed_at).toLocaleString()} />
           )}
         </div>
+
+        {isVideo && (
+          <StartImageLine
+            brandId={brandId}
+            startImageId={detail.start_image_generation_id}
+            backSearch={backSearch}
+          />
+        )}
 
         {detail.status === 'failed' && detail.error_code && (
           <ErrorMessage
@@ -128,21 +162,33 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
         )}
       </div>
 
-      <div className="flex items-start gap-3">
-        <DownloadButton
-          fileUrl={detail.video_url ?? detail.image_url}
-          downloadFilename={detail.download_filename}
-          label={detail.kind === 'video' ? 'Download MP4' : 'Download'}
-          disabled={imageUnavailable}
-        />
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => setDialogOpen(true)}
-          className="border-destructive/30 text-destructive hover:bg-destructive/5"
-        >
-          Delete
-        </Button>
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-start gap-3">
+          <DownloadButton
+            fileUrl={detail.video_url ?? detail.image_url}
+            downloadFilename={detail.download_filename}
+            label={isVideo ? 'Download MP4' : 'Download'}
+            disabled={imageUnavailable}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setDialogOpen(true)}
+            className="border-destructive/30 text-destructive hover:bg-destructive/5"
+          >
+            Delete
+          </Button>
+          {detail.download_filename && (
+            <span className="self-center break-all font-mono text-[11px] text-muted-foreground">
+              {detail.download_filename}
+            </span>
+          )}
+        </div>
+        {running && isVideo && (
+          <p className="text-[12px] text-muted-foreground">
+            Deleting a running video also asks Google to stop it.
+          </p>
+        )}
       </div>
 
       <DeleteGenerationDialog

@@ -136,6 +136,8 @@ class GenerationResponse(BaseModel):
     status: GenerationStatusEnum
     image_url: str | None
     video_url: str | None
+    poster_url: str | None
+    start_image_generation_id: str | None
     length_seconds: int | None
     cost_estimate_usd: float | None
     download_filename: str | None
@@ -158,15 +160,26 @@ class GenerationHistoryItem(BaseModel):
     status: GenerationStatusEnum
     image_url: str | None
     video_url: str | None
+    poster_url: str | None
+    start_image_generation_id: str | None
     length_seconds: int | None
     cost_estimate_usd: float | None
+    download_filename: str | None
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None
 
 
+class GenerationKindCounts(BaseModel):
+    image: int
+    video: int
+
+
 class GenerationHistoryPage(BaseModel):
     items: list[GenerationHistoryItem]
+    counts: GenerationKindCounts = Field(
+        description="All the images and videos the filters match, whatever the kind filter."
+    )
     next_cursor: str | None
     page_size: Literal[24]
 
@@ -185,6 +198,8 @@ class GenerationDetailResponse(BaseModel):
     provider_request_id: str | None
     image_url: str | None
     video_url: str | None
+    poster_url: str | None
+    start_image_generation_id: str | None
     length_seconds: int | None
     cost_estimate_usd: float | None
     download_filename: str | None
