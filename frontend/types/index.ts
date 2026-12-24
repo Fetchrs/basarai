@@ -149,6 +149,8 @@ export interface GenerateVideoRequest {
   prompt: string
   platform_preset: VideoPreset
   length_seconds: VideoLength
+  /** One of the Brand's succeeded images, or null to start from the prompt alone. */
+  start_image_generation_id: string | null
 }
 
 export interface GenerationResponse {
@@ -168,6 +170,7 @@ export interface GenerationResponse {
   start_image_generation_id: string | null
   length_seconds: number | null
   cost_estimate_usd: number | null
+  warnings: string[]
   download_filename: string | null
   error_code: string | null
   error_message: string | null
@@ -192,6 +195,7 @@ export interface GenerationHistoryItem {
   start_image_generation_id: string | null
   length_seconds: number | null
   cost_estimate_usd: number | null
+  warnings: string[]
   download_filename: string | null
   error_message: string | null
   created_at: string

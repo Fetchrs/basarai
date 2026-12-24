@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, Clapperboard, ImageIcon, Loader2 } from 'lucide-react'
 import { PLATFORM_PRESETS } from '@/lib/presets'
+import { makeVideoHref } from '@/lib/start-image'
 import { costEstimateText } from '@/lib/video'
 import type { GenerationDetail } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
@@ -170,6 +171,14 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
             label={isVideo ? 'Download MP4' : 'Download'}
             disabled={imageUnavailable}
           />
+          {detail.kind === 'image' && detail.status === 'succeeded' && !imageUnavailable && (
+            <Button asChild variant="outline">
+              <Link href={makeVideoHref(brandId, detail.id)} className="no-underline">
+                <Clapperboard aria-hidden />
+                Make a video from this
+              </Link>
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"

@@ -5,6 +5,7 @@ import { Clapperboard, Loader2 } from 'lucide-react'
 import { DownloadButton } from '@/components/generation/download-button'
 import { ErrorMessage } from '@/components/generation/error-message'
 import { PromptInput } from '@/components/generation/prompt-input'
+import { StartImageStrip } from '@/components/generation/start-image-strip'
 import { VideoAccessNotice } from '@/components/generation/video-access-notice'
 import { VideoPresetSelector } from '@/components/generation/video-preset-selector'
 import { VideoStage } from '@/components/generation/video-stage'
@@ -15,11 +16,20 @@ import { useActiveKeys } from '@/hooks/use-active-keys'
 import { useGenerate } from '@/hooks/use-generate'
 import { apiRequest } from '@/lib/api'
 import { PLATFORM_PRESETS } from '@/lib/presets'
+import { cropWarning, type StartImage } from '@/lib/start-image'
 import { costEstimateText, VIDEO_LENGTHS, videoCostEstimateUsd } from '@/lib/video'
 import type { VideoLength, VideoPreset } from '@/types'
 
-export function VideoForm({ brandId }: { brandId: string }) {
+interface VideoFormProps {
+  brandId: string
+  initialStartImage: StartImage | null
+  /** Whether the form is on screen. */
+  shown: boolean
+}
+
+export function VideoForm({ brandId, initialStartImage, shown }: VideoFormProps) {
   const [prompt, setPrompt] = useState('')
+  const [startImage, setStartImage] = useState(initialStartImage)
   const [preset, setPreset] = useState<VideoPreset>('instagram_reel')
   const [length, setLength] = useState<VideoLength>(8)
 
@@ -64,7 +74,12 @@ export function VideoForm({ brandId }: { brandId: string }) {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     if (disabled) return
-    await generate({ prompt: prompt.trim(), platform_preset: preset, length_seconds: length })
+    await generate({
+      prompt: prompt.trim(),
+      platform_preset: preset,
+      length_seconds: length,
+      start_image_generation_id: startImage?.id ?? null,
+    })
   }
 
   return (
@@ -89,6 +104,16 @@ export function VideoForm({ brandId }: { brandId: string }) {
           placeholder="Describe the video…"
           disabled={fieldsDisabled}
         />
+        {/* Mounted only while shown, so it lists an image just made on the Image side. */}
+        {shown && (
+          <StartImageStrip
+            brandId={brandId}
+            value={startImage}
+            onChange={(next) => change(() => setStartImage(next))}
+            warning={startImage && cropWarning(startImage, presetInfo)}
+            disabled={fieldsDisabled}
+          />
+        )}
         <VideoPresetSelector
           value={preset}
           onChange={(next) => change(() => setPreset(next))}

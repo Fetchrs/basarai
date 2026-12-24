@@ -2,7 +2,8 @@ import { headers } from 'next/headers'
 import { notFound, redirect } from 'next/navigation'
 import { auth } from '@clerk/nextjs/server'
 import { GeneratePage } from '@/components/generation/generate-page'
-import type { Brand } from '@/types'
+import type { StartImage } from '@/lib/start-image'
+import type { Brand, GenerationDetail } from '@/types'
 
 async function getServerApiUrl(path: string) {
   const serverBase = process.env.NEXT_SERVER_API_URL || process.env.NEXT_PUBLIC_API_URL
@@ -23,19 +24,23 @@ async function getServerApiUrl(path: string) {
   return new URL(`${normalizedBase}/${normalizedPath}`, `${protocol}://${host}`).toString()
 }
 
-async function loadBrand(brandId: string): Promise<Brand> {
+async function fetchFromApi(path: string): Promise<Response> {
   const { userId, getToken } = await auth()
   if (!userId) redirect('/login')
   const token = await getToken()
   if (!token) redirect('/login')
 
-  const apiUrl = await getServerApiUrl(`/brands/${brandId}`)
-  const response = await fetch(apiUrl, {
+  const response = await fetch(await getServerApiUrl(path), {
     headers: { Authorization: `Bearer ${token}` },
     cache: 'no-store',
   })
-  if (response.status === 404) notFound()
   if (response.status === 401) redirect('/login')
+  return response
+}
+
+async function loadBrand(brandId: string): Promise<Brand> {
+  const response = await fetchFromApi(`/brands/${brandId}`)
+  if (response.status === 404) notFound()
   if (!response.ok) throw new Error('Failed to load brand')
 
   const payload: unknown = await response.json()
@@ -50,18 +55,40 @@ async function loadBrand(brandId: string): Promise<Brand> {
   return payload as Brand
 }
 
+/** The image an address asks to start a video from, or null if it can't be a Start Image. */
+async function loadStartImage(brandId: string, imageId: string): Promise<StartImage | null> {
+  const response = await fetchFromApi(
+    `/brands/${brandId}/generations/${encodeURIComponent(imageId)}`,
+  )
+  // Deleted since, or not an id at all.
+  if (response.status === 404 || response.status === 422) return null
+  if (!response.ok) throw new Error('Failed to load the Start Image')
+
+  const image = (await response.json()) as GenerationDetail
+  if (image.kind !== 'image' || image.status !== 'succeeded') return null
+  const { id, image_url, width, height, prompt } = image
+  return { id, image_url, width, height, prompt_excerpt: prompt }
+}
+
 export default async function BrandGeneratorPage({
   params,
+  searchParams,
 }: {
   params: { brandId: string }
+  searchParams: { start_image?: string | string[] }
 }) {
   const { brandId } = params
-  const brand = await loadBrand(brandId)
+  const imageId = searchParams.start_image
+  const [brand, startImage] = await Promise.all([
+    loadBrand(brandId),
+    typeof imageId === 'string' && imageId ? loadStartImage(brandId, imageId) : null,
+  ])
   return (
     <GeneratePage
       brandId={brandId}
       brandName={brand.name}
       brandHasLogo={Boolean(brand.logo_url)}
+      startImage={startImage}
     />
   )
 }
