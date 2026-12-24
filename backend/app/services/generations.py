@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from mimetypes import guess_type
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -41,7 +42,11 @@ from app.models.generation import (
 )
 from app.services import brand_kits, brands
 from app.services.brands import OwnedBrand
-from app.services.error_mapping import classify_provider_error
+from app.services.error_mapping import (
+    VIDEO_CREATE_TIMEOUT_MESSAGE,
+    VIDEO_ERROR_MESSAGES,
+    classify_provider_error,
+)
 from app.services.errors import (
     BrandNotFoundError,
     GenerationLimitReachedError,
@@ -49,10 +54,11 @@ from app.services.errors import (
     InvalidInputError,
     LogoRequiredError,
     MissingProviderKeyError,
+    NoVideoAccessError,
     StorageFailedError,
     parse_input,
 )
-from app.services.postprocess import first_frame_jpeg, resize_to_preset
+from app.services.postprocess import first_frame_jpeg, resize_to_preset, stamp_logo
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
     PLATFORM_PRESETS,
@@ -68,7 +74,12 @@ from app.services.prompt_composer import (
 )
 from app.services.providers.base import ProviderError, ProviderResult
 from app.services.providers.gemini_image import gemini_generate
-from app.services.providers.gemini_omni import CREATE_TIMEOUT_SECONDS, GeminiOmni
+from app.services.providers.gemini_omni import (
+    CREATE_TIMEOUT_SECONDS,
+    GeminiOmni,
+    InlineImage,
+    InputRefusedError,
+)
 from app.services.providers.openai_image import openai_generate
 from app.services.watermark import apply_watermark
 
@@ -83,23 +94,10 @@ IN_PROGRESS_STATUSES = (_PENDING, _PROCESSING)
 PROVIDER_TIMEOUT_SECONDS = 120.0
 # How long Google has to make a video, from when it was sent.
 VIDEO_TIMEOUT_SECONDS = 600.0
-_CREATE_TIMEOUT_MESSAGE = "This video didn't start. Google took too long to accept it. Try again."
-_VIDEO_TIMEOUT_MESSAGE = (
-    "This video took too long. Google didn't finish it within 10 minutes. "
-    "Basar cancelled it. Try again."
-)
 # How often Basar tries to copy a finished video into Storage. The wait between tries
 # starts at COPY_BACKOFF_SECONDS and doubles.
 COPY_TRIES = 3
 COPY_BACKOFF_SECONDS = 5.0
-_COPY_FAILED_MESSAGE = (
-    "Basar couldn't save this video. Google made it, but copying it into Basar "
-    f"failed {COPY_TRIES} times. Try again."
-)
-_KEY_GONE_MESSAGE = (
-    "Basar couldn't collect this video from Google. This Brand no longer has an active "
-    "Gemini Provider Key. Add or activate one on the Brand's Keys page, then try again."
-)
 RESUME_RETRY_SECONDS = 30.0
 # Background work dies with the process. A Generation still in progress after this long
 # has no work left behind it, so it reads as failed. For a video this is only the time
@@ -116,9 +114,7 @@ STUCK_ERROR_MESSAGES = {
     GenerationKindEnum.image.value: (
         "This Generation stopped before it finished. Please try again."
     ),
-    GenerationKindEnum.video.value: (
-        "This video was interrupted. Basar restarted before Google accepted it. Try again."
-    ),
+    GenerationKindEnum.video.value: VIDEO_ERROR_MESSAGES[STUCK_ERROR_CODE],
 }
 # How many Generations one User may have in progress at once, across all their Brands.
 IN_PROGRESS_LIMIT = 3
@@ -130,7 +126,14 @@ _LOGO_MODE_LABELS = {
     LogoModeEnum.watermark: "Stamp the Logo on as a watermark",
     LogoModeEnum.both: "Describe the Logo in the prompt and stamp it on",
 }
+_HISTORY_FILTER_VALUES = {
+    "provider": {p.value for p in ProviderEnum},
+    "status": {s.value for s in GenerationStatusEnum},
+    "platform_preset": set(PLATFORM_PRESETS),
+    "kind": {k.value for k in GenerationKindEnum},
+}
 _LOGO_STAMP_MODES = (LogoModeEnum.watermark, LogoModeEnum.both)
+_LOGO_PROMPT_MODES = (LogoModeEnum.prompt, LogoModeEnum.both)
 
 
 @dataclass(frozen=True)
@@ -284,8 +287,12 @@ async def start_video_generation(
     anything is stored, and everything after that ends up on the row.
     """
     body = parse_input(GenerateVideoRequest, request)
+    if body.logo_mode in _LOGO_STAMP_MODES and not brand.logo_path:
+        raise LogoRequiredError()
     provider = ProviderEnum.gemini
     active_key = await asyncio.to_thread(_active_key, client, brand.id, provider.value)
+    if active_key["no_video_access_at"]:
+        raise NoVideoAccessError()
 
     row = await asyncio.to_thread(
         _insert_pending,
@@ -295,13 +302,13 @@ async def start_video_generation(
         provider=provider,
         model=VIDEO_MODEL,
         preset_id=body.platform_preset.value,
-        logo_mode=LogoModeEnum.none,
+        logo_mode=body.logo_mode,
         now=clock.now(),
         length_seconds=body.length_seconds,
     )
     logger.info(
-        "generate video start generation_id=%s brand_id=%s preset=%s length_seconds=%d",
-        row["id"], brand.id, body.platform_preset.value, body.length_seconds,
+        "generate video start generation_id=%s brand_id=%s preset=%s length_seconds=%d logo_mode=%s",
+        row["id"], brand.id, body.platform_preset.value, body.length_seconds, body.logo_mode.value,
     )
     run_in_background(_make_video(client, brand, row, active_key, omni, clock))
     return row
@@ -419,7 +426,7 @@ async def _make_video(
         if api_key is None:
             logger.warning("generate skipped, no longer pending generation_id=%s", row["id"])
             return
-        interaction_id = await _create_interaction(row, api_key, omni, clock)
+        interaction_id = await _create_interaction(client, brand, row, api_key, omni, clock)
         accepted = await asyncio.to_thread(
             _update_processing, client, row["id"], {"provider_request_id": interaction_id}
         )
@@ -436,28 +443,51 @@ async def _resume_video(client: Client, row: dict, omni: GeminiOmni, clock: Cloc
         try:
             active_key, api_key = await asyncio.to_thread(_key_for, client, row)
         except MissingProviderKeyError as exc:
-            raise ProviderError(exc.code, _KEY_GONE_MESSAGE) from exc
+            raise ProviderError(exc.code, VIDEO_ERROR_MESSAGES[exc.code]) from exc
         brand = await asyncio.to_thread(_brand_of, client, row)
         await _collect_video(client, brand, row, active_key, api_key, omni, clock)
 
 
-async def _create_interaction(row: dict, api_key: str, omni: GeminiOmni, clock: Clock) -> str:
+async def _create_interaction(
+    client: Client, brand: OwnedBrand, row: dict, api_key: str, omni: GeminiOmni, clock: Clock
+) -> str:
     """Send the video to Google; returns the interaction id once Google accepts it."""
+    logo = await asyncio.to_thread(_logo_for_prompt, client, brand, row)
+    prompt = await asyncio.to_thread(_video_prompt, client, brand, row)
     try:
         async with clock.timeout(CREATE_TIMEOUT_SECONDS):
-            return await omni.create(
+            return await _create_without_a_refused_logo(
+                omni,
+                logo=logo,
                 api_key=api_key,
                 model=row["model"],
-                prompt=compose_video_prompt(row["prompt"]),
+                prompt=prompt,
                 aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
                 length_seconds=row["length_seconds"],
             )
     except TimeoutError as exc:
-        raise ProviderError("TIMEOUT", _CREATE_TIMEOUT_MESSAGE) from exc
+        raise ProviderError("TIMEOUT", VIDEO_CREATE_TIMEOUT_MESSAGE) from exc
     except ProviderError as exc:
         if exc.code != "TIMEOUT":
             raise
-        raise ProviderError("TIMEOUT", _CREATE_TIMEOUT_MESSAGE) from exc
+        raise ProviderError("TIMEOUT", VIDEO_CREATE_TIMEOUT_MESSAGE) from exc
+
+
+async def _create_without_a_refused_logo(
+    omni: GeminiOmni, *, logo: InlineImage | None, **request
+) -> str:
+    """Start the video; if Google refuses it with the Logo's image, try once without.
+
+    Google doesn't say whether it refused the prompt or the image. A bad prompt is
+    refused again, and that second reason is the one the User sees.
+    """
+    try:
+        return await omni.create(logo=logo, **request)
+    except InputRefusedError as exc:
+        if logo is None:
+            raise
+        logger.warning("video refused with the Logo, trying without it code=%s", exc.code)
+        return await omni.create(logo=None, **request)
 
 
 async def _collect_video(
@@ -511,7 +541,7 @@ async def _completed_in_time(
     # Failed first, then cancelled: another poller that sees the cancelled interaction
     # would otherwise store its own reason for it.
     await asyncio.to_thread(
-        _mark_failed, client, row["id"], "TIMEOUT", _VIDEO_TIMEOUT_MESSAGE, clock.now()
+        _mark_failed, client, row["id"], "TIMEOUT", VIDEO_ERROR_MESSAGES["TIMEOUT"], clock.now()
     )
     logger.warning("video timed out generation_id=%s", row["id"])
     await _cancel(omni, api_key, interaction_id)
@@ -547,7 +577,12 @@ async def _copy_video(
             logger.warning("copying video failed generation_id=%s", row["id"], exc_info=True)
 
     await asyncio.to_thread(
-        _mark_failed, client, row["id"], "STORAGE_FAILED", _COPY_FAILED_MESSAGE, clock.now()
+        _mark_failed,
+        client,
+        row["id"],
+        "STORAGE_FAILED",
+        VIDEO_ERROR_MESSAGES["STORAGE_FAILED"],
+        clock.now(),
     )
     await asyncio.to_thread(_remove_unused_files, client, row)
 
@@ -568,6 +603,9 @@ async def _failures_marked(client: Client, row: dict, clock: Clock) -> AsyncIter
     try:
         yield
     except ProviderError as e:
+        # First, so whoever sees the failure also sees the flag.
+        if e.code == "VIDEO_NOT_AVAILABLE":
+            await asyncio.to_thread(_flag_key_without_video, client, row)
         await asyncio.to_thread(
             _mark_failed, client, generation_id, e.code, e.user_message, clock.now()
         )
@@ -603,6 +641,29 @@ def _claim_video(client: Client, row: dict, active_key: dict, now: datetime) -> 
         .data
     )
     return api_key if claimed else None
+
+
+def _video_prompt(client: Client, brand: OwnedBrand, row: dict) -> str:
+    """The prompt Omni gets: the User's request, shaped by the Brand Kit."""
+    return compose_video_prompt(
+        user_prompt=row["prompt"],
+        brand_context=brand_kits.prompt_context(client, brand),
+        aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
+        with_logo=_shows_logo(brand, row),
+    )
+
+
+def _logo_for_prompt(client: Client, brand: OwnedBrand, row: dict) -> InlineImage | None:
+    """The Logo to show the model, or None when the Logo Mode doesn't or there is none."""
+    if not _shows_logo(brand, row):
+        return None
+    mime_type, _ = guess_type(brand.logo_path)
+    logo = client.storage.from_(settings.STORAGE_BUCKET).download(brand.logo_path)
+    return InlineImage(logo, mime_type)
+
+
+def _shows_logo(brand: OwnedBrand, row: dict) -> bool:
+    return LogoModeEnum(row["logo_mode"]) in _LOGO_PROMPT_MODES and bool(brand.logo_path)
 
 
 def _claim(client: Client, brand: OwnedBrand, row: dict, active_key: dict) -> dict | None:
@@ -671,7 +732,10 @@ def _store_image(
 def _store_video(
     client: Client, brand: OwnedBrand, row: dict, active_key: dict, video: bytes, clock: Clock
 ) -> None:
-    """Store the clip and its first frame, finish the row."""
+    """Stamp the Logo if the Logo Mode asks for it, store the clip and its first frame, finish."""
+    if LogoModeEnum(row["logo_mode"]) in _LOGO_STAMP_MODES:
+        logo = client.storage.from_(settings.STORAGE_BUCKET).download(brand.logo_path)
+        video = stamp_logo(video, logo)
     poster = first_frame_jpeg(video)
     video_path, poster_path = _video_files(row)
     bucket = client.storage.from_(settings.VIDEO_STORAGE_BUCKET)
@@ -762,20 +826,19 @@ def list_generations(
     *,
     provider: str | None = None,
     status: str | None = None,
+    platform_preset: str | None = None,
+    kind: str | None = None,
     cursor: str | None = None,
 ) -> GenerationPage:
-    """One page of the Brand's history, newest first, filterable by Provider and status."""
-    if provider is not None and provider not in {p.value for p in ProviderEnum}:
-        raise InvalidInputError(f"Invalid provider filter: {provider}")
-    if status is not None and status not in {s.value for s in GenerationStatusEnum}:
-        raise InvalidInputError(f"Invalid status filter: {status}")
+    """One page of the Brand's history, newest first, narrowed by the filters given."""
+    filters = _history_filters(
+        provider=provider, status=status, platform_preset=platform_preset, kind=kind
+    )
 
     fail_stuck_generations(client, brand)
     query = client.table("generations").select("*").eq("brand_id", brand.id)
-    if provider:
-        query = query.eq("provider", provider)
-    if status:
-        query = query.eq("status", status)
+    for column, value in filters.items():
+        query = query.eq(column, value)
     if cursor:
         cursor_created_at, cursor_id = decode_cursor(cursor)
         query = query.or_(
@@ -798,10 +861,43 @@ def list_generations(
     )
 
     logger.info(
-        "history list brand_id=%s provider=%s status=%s cursor=%s returned=%d has_next=%s",
-        brand.id, provider, status, bool(cursor), len(rows), has_next,
+        "history list brand_id=%s filters=%s cursor=%s returned=%d has_next=%s",
+        brand.id, filters, bool(cursor), len(rows), has_next,
     )
     return GenerationPage(rows=rows, next_cursor=next_cursor)
+
+
+def count_generations_by_kind(
+    client: Client,
+    brand: OwnedBrand,
+    *,
+    provider: str | None = None,
+    status: str | None = None,
+    platform_preset: str | None = None,
+) -> dict[str, int]:
+    """How many images and videos the Brand's history has under the same filters."""
+    filters = _history_filters(provider=provider, status=status, platform_preset=platform_preset)
+    counts = {}
+    for kind in GenerationKindEnum:
+        query = (
+            client.table("generations")
+            .select("id", count="exact", head=True)
+            .eq("brand_id", brand.id)
+            .eq("kind", kind.value)
+        )
+        for column, value in filters.items():
+            query = query.eq(column, value)
+        counts[kind.value] = query.execute().count or 0
+    return counts
+
+
+def _history_filters(**filters: str | None) -> dict[str, str]:
+    """The filters that were given, by column, once each is a value that exists."""
+    given = {column: value for column, value in filters.items() if value is not None}
+    for column, value in given.items():
+        if value not in _HISTORY_FILTER_VALUES[column]:
+            raise InvalidInputError(f"Invalid {column} filter: {value}")
+    return given
 
 
 def get_generation(
@@ -847,13 +943,16 @@ def image_url(image_path: str | None) -> str | None:
     return public_url(settings.STORAGE_BUCKET, image_path) if image_path else None
 
 
-def video_url(video_path: str | None) -> str | None:
-    """The public URL of a stored Generation video."""
-    return public_url(settings.VIDEO_STORAGE_BUCKET, video_path) if video_path else None
+def video_url(path: str | None) -> str | None:
+    """The public URL of a stored Generation video, or of its first frame."""
+    return public_url(settings.VIDEO_STORAGE_BUCKET, path) if path else None
 
 
 def with_media_urls(row: dict) -> dict:
-    """The row as adapters shape it: its stored file as `image_url` or `video_url`.
+    """The row as adapters shape it: its stored files as public URLs.
+
+    An image has an `image_url`; a video has a `video_url` and its first frame as
+    `poster_url`.
 
     The response models take the fields they need and drop the rest, the storage
     paths included.
@@ -862,6 +961,7 @@ def with_media_urls(row: dict) -> dict:
         **row,
         "image_url": image_url(row.get("image_path")),
         "video_url": video_url(row.get("video_path")),
+        "poster_url": video_url(row.get("poster_path")),
     }
 
 
@@ -1102,6 +1202,25 @@ def _touch_key(client: Client, key_id: str, now_iso: str) -> None:
         client.table("provider_keys").update({"last_used_at": now_iso}).eq("id", key_id).execute()
     except Exception:  # noqa: BLE001 - best effort, logged
         logger.warning("Failed to update last_used_at for key %s (non-critical)", key_id)
+
+
+def _flag_key_without_video(client: Client, row: dict) -> None:
+    """Remember that the Brand's Gemini key can't make videos.
+
+    A key added after the video started is a different one, so it stays unflagged.
+    """
+    try:
+        (
+            client.table("provider_keys")
+            .update({"no_video_access_at": datetime.now(UTC).isoformat()})
+            .eq("brand_id", row["brand_id"])
+            .eq("provider", row["provider"])
+            .eq("is_active", True)
+            .lt("created_at", row["created_at"])
+            .execute()
+        )
+    except Exception:  # noqa: BLE001 - best effort, logged
+        logger.warning("could not flag the key without video access generation_id=%s", row["id"])
 
 
 def _is_already_missing_storage_error(exc: Exception) -> bool:

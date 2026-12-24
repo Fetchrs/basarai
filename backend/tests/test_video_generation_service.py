@@ -3,7 +3,7 @@ import threading
 import pytest
 
 from app.core.auth import User
-from app.services import brands, generations
+from app.services import brand_kits, brands, generations
 from app.services.errors import (
     GenerationLimitReachedError,
     InvalidInputError,
@@ -148,21 +148,41 @@ async def test_a_running_video_is_processing_with_its_interaction_id_saved(db, b
 
 
 @pytest.mark.asyncio
-async def test_gemini_is_asked_for_the_users_prompt_as_one_continuous_shot(db, brand, key):
+async def test_gemini_is_sent_the_prompt_composed_from_the_brand_kit_and_the_request(
+    db, brand, key
+):
+    brand_kits.update_brand_kit(
+        db, brand, {"tone": "playful", "audience": "students", "colors": ["#2563EB"]}
+    )
     omni = FakeOmni([DONE], clip=mp4())
 
     await _run(db, brand, omni)
 
     [request] = omni.requests
     prompt = request.pop("prompt")
-    assert prompt.startswith("A cosy café at dawn")
     assert "one continuous shot" in prompt
+    assert "Target audience: students" in prompt
+    assert "bright blue" in prompt
+    assert "Full-screen vertical." in prompt
+    assert prompt.endswith("A cosy café at dawn")
     assert request == {
         "api_key": "gemini-key",
         "model": "gemini-omni-1.2-flash",
         "aspect_ratio": "9:16",
         "length_seconds": 8,
+        "logo": None,
     }
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_brand_kit_stays_out_of_the_video_prompt(db, brand, key):
+    brand_kits.update_brand_kit(db, brand, {"tone": "playful"})
+    omni = FakeOmni([DONE], clip=mp4())
+
+    await _run(db, brand, omni)
+
+    [request] = omni.requests
+    assert "BRAND IDENTITY" not in request["prompt"]
 
 
 @pytest.mark.asyncio

@@ -150,7 +150,7 @@ export function GeneratorForm({ brandId, brandName, brandHasLogo }: GeneratorFor
             )}
           </Button>
           {state.status === 'error' && (
-            <ErrorMessage code={state.code} message={state.message} brandId={brandId} />
+            <ErrorMessage code={state.code} message={state.message} kind="image" brandId={brandId} />
           )}
         </div>
       </form>

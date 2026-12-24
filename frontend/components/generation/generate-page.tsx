@@ -32,7 +32,7 @@ export function GeneratePage({ brandId, brandName, brandHasLogo }: GeneratePageP
         <GeneratorForm brandId={brandId} brandName={brandName} brandHasLogo={brandHasLogo} />
       </div>
       <div hidden={kind !== 'video'}>
-        <VideoForm brandId={brandId} />
+        <VideoForm brandId={brandId} brandHasLogo={brandHasLogo} />
       </div>
     </div>
   )

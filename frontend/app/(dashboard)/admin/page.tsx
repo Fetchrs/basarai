@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { AdminBrandsTable } from '@/components/admin/admin-brands-table'
+import { AdminFailuresTable } from '@/components/admin/admin-failures-table'
 import { AdminStatsCards } from '@/components/admin/admin-stats-cards'
 import { Badge } from '@/components/ui/badge'
 import { useAdminBrands } from '@/hooks/use-admin-brands'
@@ -46,9 +47,17 @@ export default function AdminPage() {
       {error && <p className="mt-4 text-[13px] text-destructive">{error}</p>}
 
       {!loading && !error && stats && (
-        <div className="mt-6">
-          <AdminStatsCards stats={stats} />
-        </div>
+        <>
+          <div className="mt-6">
+            <AdminStatsCards stats={stats} />
+          </div>
+          <section className="mt-8">
+            <h2 className="text-[22px] font-semibold tracking-tight">Failures, last 30 days</h2>
+            <div className="mt-4">
+              <AdminFailuresTable failures={stats.failures_last_30d} />
+            </div>
+          </section>
+        </>
       )}
 
       <section className="mt-8">
