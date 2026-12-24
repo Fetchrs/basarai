@@ -18,7 +18,7 @@ Single-context: root `GLOSSARY.md` + `docs/adr/`, created lazily. See `docs/agen
 
 Basar uses [e2e](https://e2e.com) to open the app and use it like a User does.
 
-**If a User can see the change, you are not done until you open Basar, try it yourself, and put the recording in the PR.** Try it on a build that contains the change. Record with `start_recording` and `stop_recording`, then attach the file `stop_recording` returns with `gh pr create --attach <file>` (or `gh pr edit --attach <file>` on an open PR). The repo is public and recordings are not masked, so start recording after login and keep keys and private data off screen.
+**If a User can see the change, you are not done until you open Basar, try it yourself, and put the recording in the PR.** Try it on a build that contains the change. Record with `start_recording` and `stop_recording`, then attach the file `stop_recording` returns with `gh pr create --attach <file>` (or `gh pr edit --attach <file>` on an open PR). `--attach` needs `gh` 2.99.0 or newer; if yours is older, ask for an upgrade. The repo is public and recordings are not masked, so start recording after login and keep keys and private data off screen.
 
 - **Live browser:** the `e2e` MCP server in `.mcp.json`. Call `open_session` with a `path` such as `/login`. Type the password with `type_secret`, which keeps its value hidden.
 - **Tests:** `cd frontend && npm run test:e2e`. They live in `frontend/tests/*.e2e.ts`.
