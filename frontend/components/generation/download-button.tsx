@@ -2,30 +2,32 @@
 
 import { useState } from 'react'
 import { Download } from 'lucide-react'
-import { downloadImageFile } from '@/lib/download'
+import { downloadFile } from '@/lib/download'
 import { Button } from '@/components/ui/button'
 
-interface HistoryDownloadButtonProps {
-  imageUrl: string | null
+interface DownloadButtonProps {
+  fileUrl: string | null
   downloadFilename: string | null
+  label?: string
   disabled?: boolean
 }
 
-export function HistoryDownloadButton({
-  imageUrl,
+export function DownloadButton({
+  fileUrl,
   downloadFilename,
+  label = 'Download',
   disabled: forceDisabled = false,
-}: HistoryDownloadButtonProps) {
+}: DownloadButtonProps) {
   const [downloading, setDownloading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const disabled = forceDisabled || !imageUrl || !downloadFilename
+  const disabled = forceDisabled || !fileUrl || !downloadFilename
 
   async function handleDownload() {
-    if (disabled || !imageUrl || !downloadFilename) return
+    if (disabled || !fileUrl || !downloadFilename) return
     setDownloading(true)
     setError(null)
     try {
-      await downloadImageFile(imageUrl, downloadFilename)
+      await downloadFile(fileUrl, downloadFilename)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Download failed. Please try again.')
     } finally {
@@ -41,7 +43,7 @@ export function HistoryDownloadButton({
         disabled={disabled || downloading}
       >
         <Download className="h-4 w-4" />
-        {downloading ? 'Downloading…' : 'Download'}
+        {downloading ? 'Downloading…' : label}
       </Button>
       {error && <p className="text-[12px] text-destructive">{error}</p>}
     </div>

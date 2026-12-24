@@ -1,4 +1,4 @@
-import type { PlatformPreset } from '@/types'
+import type { ImagePreset, PlatformPreset, VideoPreset } from '@/types'
 
 export interface PresetInfo {
   width: number
@@ -21,6 +21,15 @@ export const PLATFORM_PRESETS: Record<PlatformPreset, PresetInfo> = {
   tiktok_video_cover:   { width: 1080, height: 1920, label: 'TikTok Video Cover', shortLabel: 'Cover' },
   youtube_thumbnail:    { width: 1280, height:  720, label: 'YouTube Thumbnail', shortLabel: 'Thumb' },
   youtube_banner:       { width: 2560, height: 1440, label: 'YouTube Banner', shortLabel: 'Banner' },
+  instagram_reel:        { width:  720, height: 1280, label: 'Instagram Reel', shortLabel: 'Reel' },
+  instagram_story_video: { width:  720, height: 1280, label: 'Instagram Story', shortLabel: 'Story' },
+  tiktok_video:          { width:  720, height: 1280, label: 'TikTok Video', shortLabel: 'TikTok' },
+  youtube_short:         { width:  720, height: 1280, label: 'YouTube Short', shortLabel: 'Short' },
+  facebook_story_video:  { width:  720, height: 1280, label: 'Facebook Story', shortLabel: 'Story' },
+  youtube_video:         { width: 1280, height:  720, label: 'YouTube Video', shortLabel: 'YouTube' },
+  facebook_video:        { width: 1280, height:  720, label: 'Facebook Video', shortLabel: 'Facebook' },
+  linkedin_video:        { width: 1280, height:  720, label: 'LinkedIn Video', shortLabel: 'LinkedIn' },
+  x_video:               { width: 1280, height:  720, label: 'X Video', shortLabel: 'X' },
 }
 
 export function gcd(a: number, b: number): number {
@@ -32,7 +41,19 @@ export function aspectRatioLabel(width: number, height: number): string {
   return `${width / g}:${height / g}`
 }
 
-export const PRESETS_BY_PLATFORM: Record<string, PlatformPreset[]> = {
+export const VIDEO_PRESET_ROWS: { label: string; presets: VideoPreset[] }[] = [
+  {
+    label: 'Vertical 9:16',
+    presets: ['instagram_reel', 'instagram_story_video', 'tiktok_video', 'youtube_short', 'facebook_story_video'],
+  },
+  {
+    label: 'Landscape 16:9',
+    presets: ['youtube_video', 'facebook_video', 'linkedin_video', 'x_video'],
+  },
+]
+
+/** The image presets, as the image form and the History filter group them. */
+export const PRESETS_BY_PLATFORM: Record<string, ImagePreset[]> = {
   Instagram: ['instagram_post', 'instagram_story', 'instagram_reel_cover'],
   Facebook:  ['facebook_post', 'facebook_cover', 'facebook_story'],
   'Twitter/X': ['twitter_post', 'twitter_header'],

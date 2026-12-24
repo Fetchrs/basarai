@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { waitForGeneration } from './generation-poll'
+import { pollIntervalMs, waitForGeneration } from './generation-poll'
 import type { GenerationStatus } from '@/types'
 
 type Row = { id: string; status: GenerationStatus }
@@ -15,6 +15,13 @@ function reads(...outcomes: Array<Row | Error>) {
 }
 
 const noWait = async () => {}
+
+describe('pollIntervalMs', () => {
+  it('reads a running video every 5 seconds and an image every 2', () => {
+    expect(pollIntervalMs('video')).toBe(5000)
+    expect(pollIntervalMs('image')).toBe(2000)
+  })
+})
 
 describe('waitForGeneration', () => {
   it('reads the Generation until it is final and returns that read', async () => {

@@ -1,6 +1,10 @@
 import io
+import subprocess
+import tempfile
 
 from PIL import Image
+
+FFMPEG_TIMEOUT_SECONDS = 60
 
 
 def resize_to_preset(
@@ -32,3 +36,20 @@ def shrink_to_fit(image_bytes: bytes, long_side: int) -> bytes:
     out = io.BytesIO()
     image.save(out, format="PNG", optimize=True)
     return out.getvalue()
+
+
+def first_frame_jpeg(video_bytes: bytes) -> bytes:
+    """The first frame of a video, as a JPEG of the video's own size."""
+    # A file, not a pipe: an MP4 may keep its index at the end, so ffmpeg must seek.
+    with tempfile.NamedTemporaryFile(suffix=".mp4") as clip:
+        clip.write(video_bytes)
+        clip.flush()
+        return subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-i", clip.name,
+                "-frames:v", "1", "-q:v", "2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=FFMPEG_TIMEOUT_SECONDS,
+        ).stdout

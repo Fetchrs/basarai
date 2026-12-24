@@ -62,7 +62,8 @@ The application is available at `http://localhost:3001`.
 | `CLERK_ISSUER` | Yes | — | Clerk Frontend API host as `https://…` (JWKS is `{CLERK_ISSUER}/.well-known/jwks.json`) |
 | `CLERK_AUTHORIZED_PARTIES` | Yes | — | Comma-separated browser origins allowed as JWT `azp` |
 | `MCP_RESOURCE_URL` | Yes | — | Public URL of the MCP endpoint, `https://<your-domain>/mcp`; Agents' OAuth tokens must name it as their audience |
-| `STORAGE_BUCKET` | No | `brand-assets` | Storage bucket name |
+| `STORAGE_BUCKET` | No | `brand-assets` | Storage bucket for Logos and images |
+| `VIDEO_STORAGE_BUCKET` | No | `brand-videos` | Storage bucket for videos and their first frames |
 | `ADMIN_EMAILS` | No | (empty) | Comma-separated operator emails |
 | `CORS_ORIGINS` | No | `http://localhost:3001,...` | Comma-separated allowed origins (must match the host port you expose) |
 
@@ -138,7 +139,7 @@ docker push your-registry.com/basarai:latest
    - `CLERK_ISSUER`
    - `CLERK_AUTHORIZED_PARTIES` (include the HTTPS origin the browser uses)
    - `MCP_RESOURCE_URL` (`https://<your-domain>/mcp`)
-   - `STORAGE_BUCKET` (optional)
+   - `STORAGE_BUCKET` and `VIDEO_STORAGE_BUCKET` (optional)
    - `ADMIN_EMAILS` (optional)
 5. Configure health check:
    - Endpoint: Internal (Docker HEALTHCHECK is used)

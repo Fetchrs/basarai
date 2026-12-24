@@ -1,7 +1,7 @@
 import { headers } from 'next/headers'
 import { notFound, redirect } from 'next/navigation'
 import { auth } from '@clerk/nextjs/server'
-import { GeneratorForm } from '@/components/generation/generator-form'
+import { GeneratePage } from '@/components/generation/generate-page'
 import type { Brand } from '@/types'
 
 async function getServerApiUrl(path: string) {
@@ -58,7 +58,7 @@ export default async function BrandGeneratorPage({
   const { brandId } = params
   const brand = await loadBrand(brandId)
   return (
-    <GeneratorForm
+    <GeneratePage
       brandId={brandId}
       brandName={brand.name}
       brandHasLogo={Boolean(brand.logo_url)}

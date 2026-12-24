@@ -11,9 +11,9 @@ import { ProviderSelector } from '@/components/generation/provider-selector'
 import { CanvasStage } from '@/components/generation/canvas-stage'
 import { ErrorMessage } from '@/components/generation/error-message'
 import { Button } from '@/components/ui/button'
-import { downloadImageFile } from '@/lib/download'
+import { downloadFile } from '@/lib/download'
 import { PLATFORM_PRESETS } from '@/lib/presets'
-import type { LogoMode, PlatformPreset, Provider } from '@/types'
+import type { ImagePreset, LogoMode, Provider } from '@/types'
 
 interface GeneratorFormProps {
   brandId: string
@@ -24,14 +24,14 @@ interface GeneratorFormProps {
 export function GeneratorForm({ brandId, brandName, brandHasLogo }: GeneratorFormProps) {
   const [prompt, setPrompt] = useState('')
   const [provider, setProvider] = useState<Provider>('openai')
-  const [preset, setPreset] = useState<PlatformPreset>('instagram_post')
+  const [preset, setPreset] = useState<ImagePreset>('instagram_post')
   const [logoMode, setLogoMode] = useState<LogoMode>('none')
   const [providerInitialized, setProviderInitialized] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [downloadError, setDownloadError] = useState<string | null>(null)
 
   const { activeKeys, loading: keysLoading } = useActiveKeys(brandId)
-  const { state, generate, reset } = useGenerate(brandId)
+  const { state, generate, reset } = useGenerate(brandId, 'generate')
 
   useEffect(() => {
     setProviderInitialized(false)
@@ -66,7 +66,7 @@ export function GeneratorForm({ brandId, brandName, brandHasLogo }: GeneratorFor
   const canvasStatus =
     state.status === 'submitting' ? 'generating' : state.status === 'success' ? 'done' : 'empty'
 
-  function handlePresetChange(next: PlatformPreset) {
+  function handlePresetChange(next: ImagePreset) {
     if (state.status === 'success') reset()
     setPreset(next)
   }
@@ -90,7 +90,7 @@ export function GeneratorForm({ brandId, brandName, brandHasLogo }: GeneratorFor
     setDownloading(true)
     setDownloadError(null)
     try {
-      await downloadImageFile(result.image_url, result.download_filename)
+      await downloadFile(result.image_url, result.download_filename)
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : 'Download failed. Please try again.')
     } finally {
@@ -105,7 +105,7 @@ export function GeneratorForm({ brandId, brandName, brandHasLogo }: GeneratorFor
     <div className="grid gap-[22px] xl:grid-cols-[minmax(360px,430px)_1fr] xl:items-start">
       <form
         onSubmit={handleSubmit}
-        className="flex flex-col gap-[13px] xl:max-h-[calc(100dvh-3rem)]"
+        className="flex flex-col gap-[13px] xl:max-h-[calc(100dvh-6.5rem)]"
       >
         <div className="shrink-0">
           <h1 className="text-[30px] font-semibold leading-[1.16] tracking-tight">Generate</h1>

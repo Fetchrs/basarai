@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiRequest, ApiError } from '@/lib/api'
-import { isGenerationFinal, waitForGeneration } from '@/lib/generation-poll'
+import { isGenerationFinal, pollIntervalMs, waitForGeneration } from '@/lib/generation-poll'
 import type { GenerationDetail } from '@/types'
 
 interface UseGenerationDetailResult {
@@ -54,19 +54,24 @@ export function useGenerationDetail(brandId: string, generationId: string): UseG
 
   // A running Generation is re-read until it is final, without flashing the loading
   // state. Reading stops at once if it was deleted, and after a few failed reads in a row.
-  const running = detail !== null && !isGenerationFinal(detail.status)
+  const runningKind = detail !== null && !isGenerationFinal(detail.status) ? detail.kind : null
   useEffect(() => {
-    if (!running) return
+    if (runningKind === null) return
     let cancelled = false
     const isCancelled = () => cancelled
-    waitForGeneration(readDetail, { isCancelled, onRead: setDetail, isPermanent: isNotFound })
+    waitForGeneration(readDetail, {
+      intervalMs: pollIntervalMs(runningKind),
+      isCancelled,
+      onRead: setDetail,
+      isPermanent: isNotFound,
+    })
       .catch((err) => {
         if (!cancelled) showFailure(err)
       })
     return () => {
       cancelled = true
     }
-  }, [running, readDetail, showFailure])
+  }, [runningKind, readDetail, showFailure])
 
   return { detail, loading, error, notFound }
 }

@@ -17,6 +17,7 @@ from app.models.brand import (
     LogoUploadResponse,
     UpdateBrandRequest,
 )
+from app.models.generation import GenerationStatusEnum
 from app.routers.service_adapter import (
     domain_errors_as_http,
     error_response,
@@ -24,6 +25,7 @@ from app.routers.service_adapter import (
 )
 from app.services import brands as brand_service
 from app.services.brands import brand_logo_url
+from app.services.generations import stored_files
 
 logger = logging.getLogger(__name__)
 
@@ -75,19 +77,20 @@ async def delete_brand(
         )
     client = get_service_client()
 
-    # Step 1: Delete generation images from storage
+    # Step 1: Delete the Generations' images and videos from storage
     gen_result = (
         client.table("generations")
-        .select("image_path")
+        .select("kind,image_path,video_path,poster_path")
         .eq("brand_id", str(brand_id))
-        .not_.is_("image_path", "null")
+        .eq("status", GenerationStatusEnum.succeeded.value)
         .execute()
     )
     for gen in gen_result.data or []:
+        bucket, paths = stored_files(gen)
         try:
-            client.storage.from_(settings.STORAGE_BUCKET).remove([gen["image_path"]])
+            client.storage.from_(bucket).remove(paths)
         except Exception as e:  # noqa: BLE001 - best effort, logged
-            logger.warning(f"Failed to delete generation image {gen['image_path']}: {e}")
+            logger.warning(f"Failed to delete generation files {paths}: {e}")
 
     # Step 2: Delete brand logo from storage
     if brand.logo_path:

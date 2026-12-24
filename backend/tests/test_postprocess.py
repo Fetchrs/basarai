@@ -2,8 +2,9 @@ import io
 
 from PIL import Image
 
-from app.services.postprocess import resize_to_preset
+from app.services.postprocess import first_frame_jpeg, resize_to_preset
 from app.services.presets import PLATFORM_PRESETS
+from tests.fakes import mp4
 
 
 def _make_image(width: int, height: int, color: tuple[int, int, int] = (255, 0, 0)) -> bytes:
@@ -55,3 +56,8 @@ def test_resize_output_is_png():
     src = _make_image(2000, 2000)
     result = resize_to_preset(src, 1080, 1080)
     assert Image.open(io.BytesIO(result)).format == "PNG"
+
+
+def test_first_frame_of_a_clip_is_a_jpeg_of_its_size():
+    frame = Image.open(io.BytesIO(first_frame_jpeg(mp4(72, 128))))
+    assert (frame.format, frame.size) == ("JPEG", (72, 128))

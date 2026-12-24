@@ -8,8 +8,10 @@ APIError with the constraint name in its message.
 
 import io
 import re
+import subprocess
 import threading
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -17,7 +19,9 @@ from PIL import Image
 from postgrest.exceptions import APIError
 from storage3.exceptions import StorageException
 
-from app.services.providers.base import ProviderResult
+from app.config import settings
+from app.services.providers.base import ProviderError, ProviderResult
+from app.services.providers.gemini_omni import Interaction
 
 
 def _now() -> str:
@@ -33,6 +37,61 @@ def png(width: int = 64, height: int = 64) -> bytes:
     out = io.BytesIO()
     Image.new("RGB", (width, height), "red").save(out, format="PNG")
     return out.getvalue()
+
+
+@lru_cache
+def mp4(width: int = 64, height: int = 114) -> bytes:
+    """A real one-second clip, made by ffmpeg."""
+    # Fragmented, because a plain MP4 can't be written to a pipe.
+    return subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=red:s={width}x{height}:d=1",
+            "-c:v", "mpeg4", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+
+
+class FakeOmni:
+    """Stands in for GeminiOmni: each `create` plays the next script, in order.
+
+    A script is what `get` answers on each poll, the last answer repeating; an
+    exception in it is raised. `create_error` makes `create` fail instead.
+    """
+
+    def __init__(
+        self,
+        *scripts: list[Interaction | ProviderError],
+        clip: bytes = b"",
+        create_error: ProviderError | None = None,
+    ):
+        self.clip = clip
+        self.create_error = create_error
+        self.requests: list[dict] = []
+        self._waiting = list(scripts)
+        self._running: dict[str, list[Interaction | ProviderError]] = {}
+        # Called with the interaction id on every poll, so a test can look in between.
+        self.on_get = lambda _interaction_id: None
+
+    async def create(self, **request) -> str:
+        self.requests.append(request)
+        if self.create_error is not None:
+            raise self.create_error
+        interaction_id = f"int_{len(self.requests)}"
+        self._running[interaction_id] = list(self._waiting.pop(0))
+        return interaction_id
+
+    async def get(self, *, api_key: str, interaction_id: str) -> Interaction:
+        self.on_get(interaction_id)
+        script = self._running[interaction_id]
+        answer = script.pop(0) if len(script) > 1 else script[0]
+        if isinstance(answer, ProviderError):
+            raise answer
+        return answer
+
+    async def download(self, *, api_key: str, interaction_id: str) -> bytes:
+        return self.clip
 
 
 def provider_returning(image: bytes):
@@ -116,27 +175,30 @@ class FakeStorageError(StorageException):
 
 
 class _Bucket:
-    def __init__(self, store: "FakeSupabase"):
+    def __init__(self, store: "FakeSupabase", name: str):
         self.store = store
+        self.files = store.buckets[name]
 
     def upload(self, path, data, _options=None):
         self.store.note_call()
-        self.store.objects[path] = data
+        if self.store.refused_upload and path.endswith(self.store.refused_upload):
+            raise FakeStorageError("Storage unavailable")
+        self.files[path] = data
         return SimpleNamespace(path=path)
 
     def download(self, path):
         self.store.note_call()
-        if path not in self.store.objects:
+        if path not in self.files:
             raise FakeStorageError("Object not found", status=404, code="NotFound")
-        return self.store.objects[path]
+        return self.files[path]
 
     def remove(self, paths):
         self.store.note_call()
         if self.store.storage_error is not None:
             raise self.store.storage_error
-        removed = [p for p in paths if p in self.store.objects]
+        removed = [p for p in paths if p in self.files]
         for path in removed:
-            del self.store.objects[path]
+            del self.files[path]
         return [{"name": p} for p in removed]
 
 
@@ -144,8 +206,8 @@ class _Storage:
     def __init__(self, store: "FakeSupabase"):
         self.store = store
 
-    def from_(self, _bucket):
-        return _Bucket(self.store)
+    def from_(self, bucket):
+        return _Bucket(self.store, bucket)
 
 
 class _Query:
@@ -288,7 +350,7 @@ class _Rpc:
         raise NotImplementedError(self.fn)
 
     def _insert_pending_generation(self) -> list[dict]:
-        """Mirrors supabase/migrations/00017: count and insert under a per-owner lock."""
+        """Mirrors supabase/migrations/00019: count and insert under a per-owner lock."""
         p = self.params
         brand = next((b for b in self.store.rows("brands") if b["id"] == p["p_brand_id"]), None)
         if brand is None:
@@ -307,6 +369,9 @@ class _Rpc:
             row = {
                 **_COLUMN_DEFAULTS["generations"],
                 "id": p["p_id"],
+                "kind": p["p_kind"],
+                "length_seconds": p["p_length_seconds"],
+                "cost_estimate_usd": p["p_cost_estimate_usd"],
                 "brand_id": p["p_brand_id"],
                 "prompt": p["p_prompt"],
                 "provider": p["p_provider"],
@@ -327,8 +392,15 @@ class FakeSupabase:
     def __init__(self):
         self.tables: dict[str, list[dict]] = {}
         self.objects: dict[str, bytes] = {}
+        self.videos: dict[str, bytes] = {}
+        self.buckets = {
+            settings.STORAGE_BUCKET: self.objects,
+            settings.VIDEO_STORAGE_BUCKET: self.videos,
+        }
         self.secrets: dict[str, str] = {}
         self.storage_error: Exception | None = None
+        # Uploads to a path with this ending fail.
+        self.refused_upload: str | None = None
         self.storage = _Storage(self)
         self._owner_locks: dict[str, threading.Lock] = {}
         self._owner_locks_guard = threading.Lock()

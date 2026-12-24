@@ -140,6 +140,12 @@ def test_build_download_filename_arabic_brand():
     assert result == "قهوة-الصباح-instagram_post-20260411-143052.png"
 
 
+def test_build_download_filename_of_a_video_is_an_mp4():
+    dt = datetime(2026, 4, 11, 14, 30, 52, tzinfo=UTC)
+    result = build_download_filename("My Brand!", "instagram_reel", dt)
+    assert result == "my-brand-instagram_reel-20260411-143052.mp4"
+
+
 def test_build_download_filename_converts_to_utc():
     from datetime import timedelta
     from datetime import timezone as tz

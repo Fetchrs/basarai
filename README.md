@@ -80,6 +80,8 @@ Then create the **`brand-assets`** storage bucket in the Dashboard → **Storage
 - **File size limit**: 5 MB
 - **Allowed MIME types**: `image/png, image/jpeg, image/webp`
 
+The migrations create the **`brand-videos`** bucket, which holds videos and their first frames.
+
 In Clerk, set sign-in `/login`, sign-up `/signup`, and after-sign-in / after-sign-up `/brands`. Add the session token claim `{ "email": "{{user.primary_email_address}}" }` so the backend can read the email.
 
 ### 5. Build and run
@@ -104,6 +106,7 @@ For active development with hot-reload, run the backend and frontend directly.
 
 - Node.js 18+
 - Python 3.13+
+- ffmpeg (the backend uses it on videos)
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) (`make lint` uses it to run the pinned ruff)
 - [Supabase CLI](https://supabase.com/docs/guides/cli/getting-started)
 
