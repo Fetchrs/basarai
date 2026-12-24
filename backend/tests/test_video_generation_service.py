@@ -202,25 +202,6 @@ async def test_a_key_revoked_while_the_video_runs_fails_it(db, brand, key):
 
 
 @pytest.mark.asyncio
-async def test_a_clip_that_cannot_be_read_marks_the_video_failed(db, brand, key):
-    row = await _run(db, brand, FakeOmni([DONE], clip=b"not a video"))
-
-    assert (row["status"], row["error_code"]) == ("failed", "INTERNAL_ERROR")
-    assert db.videos == {}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("refused", [".jpg", ".mp4"])
-async def test_a_failed_upload_leaves_no_files(db, brand, key, refused):
-    db.refused_upload = refused
-
-    row = await _run(db, brand, FakeOmni([DONE], clip=mp4()))
-
-    assert row["status"] == "failed"
-    assert db.videos == {}
-
-
-@pytest.mark.asyncio
 async def test_a_video_deleted_while_running_leaves_no_files(db, brand, key):
     omni = FakeOmni([DONE], clip=mp4())
     omni.on_get = lambda _id: db.rows("generations").clear()

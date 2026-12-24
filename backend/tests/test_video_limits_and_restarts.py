@@ -1,5 +1,7 @@
 """Videos that take long, or that Basar restarts under: limits, resume, copy retries, cancel."""
 
+import asyncio
+import threading
 from datetime import datetime, timedelta
 
 import pytest
@@ -9,6 +11,7 @@ from app.services import brands, generations
 from app.services.providers.base import ProviderError
 from app.services.providers.gemini_omni import Interaction
 from tests.fakes import FakeBackground, FakeClock, FakeOmni, FakeSupabase, ago, mp4
+from tests.mcp_support import running_app
 
 ALICE = User(id="user-alice", email="alice@example.com")
 RUNNING = Interaction("in_progress")
@@ -136,6 +139,316 @@ async def test_a_video_that_takes_minutes_still_succeeds(db, brand, clock):
 
     assert row["status"] == "succeeded"
     assert omni.cancel_requests == []
+
+
+# Copying the finished clip into Storage
+
+UNREACHABLE = ProviderError("NETWORK", "Could not reach the provider.")
+
+
+def _failing_times(times: int, fail, recover=lambda: None):
+    """A FakeOmni.on_download that calls `fail` the first `times` times, then `recover`."""
+    tries = []
+
+    def on_download(_interaction_id):
+        tries.append(1)
+        if len(tries) <= times:
+            fail()
+        else:
+            recover()
+
+    return on_download
+
+
+def _raise_unreachable():
+    raise UNREACHABLE
+
+
+@pytest.mark.asyncio
+async def test_a_download_that_fails_twice_is_tried_again(db, brand, clock):
+    clip = mp4()
+    omni = FakeOmni([DONE], clip=clip)
+    omni.on_download = _failing_times(2, _raise_unreachable)
+
+    row = await _run(db, brand, omni, clock)
+
+    assert row["status"] == "succeeded"
+    assert db.videos[row["video_path"]] == clip
+
+
+@pytest.mark.asyncio
+async def test_an_upload_that_fails_twice_is_tried_again(db, brand, clock):
+    # The first frame is stored on every try, the clip only on the third.
+    omni = FakeOmni([DONE], clip=mp4())
+    omni.on_download = _failing_times(
+        2,
+        fail=lambda: setattr(db, "refused_upload", ".mp4"),
+        recover=lambda: setattr(db, "refused_upload", None),
+    )
+
+    row = await _run(db, brand, omni, clock)
+
+    assert row["status"] == "succeeded"
+    assert set(db.videos) == {row["video_path"], row["poster_path"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", ["download", "unreadable clip", "first frame upload", "clip upload"]
+)
+async def test_a_copy_that_fails_3_times_fails_the_video_and_leaves_no_files(
+    db, brand, clock, failure
+):
+    omni = FakeOmni([DONE], clip=b"not a video" if failure == "unreadable clip" else mp4())
+    tries = []
+
+    def on_download(_interaction_id):
+        tries.append(clock.now())
+        if failure == "download":
+            _raise_unreachable()
+
+    omni.on_download = on_download
+    db.refused_upload = {"first frame upload": ".jpg", "clip upload": ".mp4"}.get(failure)
+
+    row = await _run(db, brand, omni, clock)
+
+    assert (row["status"], row["error_code"]) == ("failed", "STORAGE_FAILED")
+    assert "failed 3 times" in row["error_message"]
+    assert db.videos == {}
+    # It waits longer each time.
+    first, second, third = tries
+    assert timedelta(seconds=1) <= second - first < third - second
+
+
+@pytest.mark.asyncio
+async def test_a_finished_interaction_without_a_clip_is_not_blamed_on_the_copy(db, brand, clock):
+    omni = FakeOmni([DONE])
+
+    def no_clip(_interaction_id):
+        raise ProviderError("EMPTY_RESPONSE", "The provider returned no video.")
+
+    omni.on_download = no_clip
+
+    row = await _run(db, brand, omni, clock)
+
+    assert (row["status"], row["error_code"]) == ("failed", "EMPTY_RESPONSE")
+
+
+# Picking videos up again after a restart
+
+
+class Restart(BaseException):
+    """The process ends here: no `except Exception` gets to clean up."""
+
+
+async def _start_then_restart(db, brand, omni, clock, stop_at="on_get") -> dict:
+    """Start a video, and end the process at the first call of that FakeOmni hook."""
+
+    def stop(_interaction_id):
+        raise Restart
+
+    hook = getattr(omni, stop_at)
+    setattr(omni, stop_at, stop)
+    background = FakeBackground()
+    started = await _start(db, brand, omni, clock, background)
+    with pytest.raises(Restart):
+        await background.run_all()
+    setattr(omni, stop_at, hook)
+    return started
+
+
+async def _resume(db, omni, clock, background=None) -> None:
+    """What a starting Basar does; also runs the work unless given a `background`."""
+    runs_here = background is None
+    background = background or FakeBackground()
+    await generations.resume_videos(db, omni=omni, clock=clock, run_in_background=background)
+    if runs_here:
+        await background.run_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped_at", ["on_get", "on_download"], ids=["running", "copying"])
+async def test_a_restarted_basar_finishes_a_video_google_accepted(db, brand, clock, stopped_at):
+    clip = mp4()
+    omni = FakeOmni([RUNNING, DONE], clip=clip)
+    started = await _start_then_restart(db, brand, omni, clock, stopped_at)
+    assert _read_both_ways(db, brand, started) == [("processing", None)] * 2
+
+    await _resume(db, omni, clock)
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert row["status"] == "succeeded"
+    assert db.videos[row["video_path"]] == clip
+    assert db.videos[row["poster_path"]].startswith(b"\xff\xd8")
+    assert len(omni.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_restart_between_the_two_uploads_does_not_stop_the_copy(db, brand, clock):
+    omni = FakeOmni([DONE], clip=mp4())
+    db.refused_upload, db.upload_error = ".mp4", Restart()
+    background = FakeBackground()
+    started = await _start(db, brand, omni, clock, background)
+    with pytest.raises(Restart):
+        await background.run_all()
+    db.refused_upload = None
+
+    await _resume(db, omni, clock)
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert row["status"] == "succeeded"
+    assert set(db.videos) == {row["video_path"], row["poster_path"]}
+
+
+@pytest.mark.asyncio
+async def test_a_video_google_finished_while_basar_was_down_for_long_is_kept(db, brand, clock):
+    omni = FakeOmni([DONE], clip=mp4())
+    started = await _start_then_restart(db, brand, omni, clock)
+    await clock.sleep(3600)
+
+    await _resume(db, omni, clock)
+
+    assert generations.get_generation(db, brand, started["id"])["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_a_restart_does_not_give_google_another_10_minutes(db, brand, clock):
+    omni = FakeOmni([RUNNING])
+    started = await _start_then_restart(db, brand, omni, clock)
+    await clock.sleep(590)
+
+    await _resume(db, omni, clock)
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert (row["status"], row["error_code"]) == ("failed", "TIMEOUT")
+    assert omni.cancel_requests == ["int_1"]
+    waited = datetime.fromisoformat(row["completed_at"]) - datetime.fromisoformat(row["sent_at"])
+    assert waited < timedelta(minutes=10, seconds=10)
+
+
+@pytest.mark.asyncio
+async def test_a_video_whose_provider_key_is_gone_after_a_restart_says_so(db, brand, clock):
+    omni = FakeOmni([DONE], clip=mp4())
+    started = await _start_then_restart(db, brand, omni, clock)
+    db.rows("provider_keys").clear()
+
+    await _resume(db, omni, clock)
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert (row["status"], row["error_code"]) == ("failed", "NO_ACTIVE_KEY")
+    assert "Gemini Provider Key" in row["error_message"]
+
+
+@pytest.mark.asyncio
+async def test_only_videos_google_accepted_are_resumed(db, brand, clock):
+    _unfinished(db, brand, sent_at=ago(seconds=10))
+    _unfinished(db, brand, status="pending")
+    _unfinished(db, brand, kind="image", provider="openai")
+    db.add_generation(brand.id, kind="video", provider_request_id="int_9")
+    background = FakeBackground()
+
+    await _resume(db, FakeOmni(), clock, background)
+
+    assert background.queued == []
+
+
+@pytest.mark.asyncio
+async def test_resuming_waits_for_a_database_that_is_not_up_yet(db, brand, clock, monkeypatch):
+    omni = FakeOmni([DONE], clip=mp4())
+    started = await _start_then_restart(db, brand, omni, clock)
+    read_table = db.table
+
+    def down_once(_name):
+        monkeypatch.setattr(db, "table", read_table)
+        raise ConnectionError("database is starting")
+
+    monkeypatch.setattr(db, "table", down_once)
+
+    await _resume(db, omni, clock)
+
+    assert generations.get_generation(db, brand, started["id"])["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_resuming_never_blocks_the_event_loop_on_database_or_storage(db, brand, clock):
+    omni = FakeOmni([RUNNING, DONE], clip=mp4())
+    await _start_then_restart(db, brand, omni, clock)
+    db.calling_threads.clear()
+
+    await _resume(db, omni, clock)
+
+    assert db.rows("generations")[0]["status"] == "succeeded"
+    assert threading.get_ident() not in db.calling_threads
+
+
+@pytest.mark.asyncio
+async def test_basar_resumes_videos_when_it_starts(db, brand, clock):
+    omni = FakeOmni([RUNNING, DONE], clip=mp4())
+    started = await _start_then_restart(db, brand, omni, clock)
+
+    async with running_app(
+        db, resume_videos=lambda: generations.resume_videos(db, omni=omni, clock=clock)
+    ):
+        async with asyncio.timeout(10):
+            while generations.get_generation(db, brand, started["id"])["status"] == "processing":
+                await asyncio.sleep(0.01)
+
+    assert generations.get_generation(db, brand, started["id"])["status"] == "succeeded"
+
+
+# Two pollers on one video, such as an old and a new container during a deploy
+
+
+async def _two_pollers(db, brand, omni, clock) -> tuple[FakeBackground, FakeBackground]:
+    """Two resumed copies of the work on one video, neither of them run yet."""
+    await _start_then_restart(db, brand, omni, clock)
+    first, second = FakeBackground(), FakeBackground()
+    await _resume(db, omni, clock, first)
+    await _resume(db, omni, clock, second)
+    return first, second
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late_copy", ["works", "fails"])
+async def test_a_second_poller_leaves_a_finished_video_alone(db, brand, clock, late_copy):
+    omni = FakeOmni([DONE], clip=mp4())
+    first, second = await _two_pollers(db, brand, omni, clock)
+    await first.run_all()
+    [finished], files = [dict(r) for r in db.rows("generations")], dict(db.videos)
+    assert finished["status"] == "succeeded"
+
+    if late_copy == "fails":
+        db.refused_upload = ".mp4"
+    await second.run_all()
+
+    assert db.rows("generations") == [finished]
+    assert db.videos == files
+
+
+@pytest.mark.asyncio
+async def test_a_second_poller_keeps_the_reason_a_video_failed(db, brand, clock):
+    # The second poller sees the interaction the first one cancelled.
+    omni = FakeOmni([RUNNING])
+    first, second = await _two_pollers(db, brand, omni, clock)
+    await first.run_all()
+    [failed] = [dict(r) for r in db.rows("generations")]
+    assert failed["error_code"] == "TIMEOUT"
+
+    await second.run_all()
+
+    assert db.rows("generations") == [failed]
+
+
+@pytest.mark.asyncio
+async def test_two_pollers_at_the_same_time_finish_a_video_once(db, brand, clock):
+    omni = FakeOmni([RUNNING, RUNNING, DONE], clip=mp4())
+    first, second = await _two_pollers(db, brand, omni, clock)
+
+    await asyncio.gather(first.run_all(), second.run_all())
+
+    [row] = db.rows("generations")
+    assert (row["status"], row["error_code"]) == ("succeeded", None)
+    assert set(db.videos) == {row["video_path"], row["poster_path"]}
 
 
 # Videos whose work died with the process

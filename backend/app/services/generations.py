@@ -88,6 +88,19 @@ _VIDEO_TIMEOUT_MESSAGE = (
     "This video took too long. Google didn't finish it within 10 minutes. "
     "Basar cancelled it. Try again."
 )
+# How often Basar tries to copy a finished video into Storage. The wait between tries
+# starts at COPY_BACKOFF_SECONDS and doubles.
+COPY_TRIES = 3
+COPY_BACKOFF_SECONDS = 5.0
+_COPY_FAILED_MESSAGE = (
+    "Basar couldn't save this video. Google made it, but copying it into Basar "
+    f"failed {COPY_TRIES} times. Try again."
+)
+_KEY_GONE_MESSAGE = (
+    "Basar couldn't collect this video from Google. This Brand no longer has an active "
+    "Gemini Provider Key. Add or activate one on the Brand's Keys page, then try again."
+)
+RESUME_RETRY_SECONDS = 30.0
 # Background work dies with the process. A Generation still in progress after this long
 # has no work left behind it, so it reads as failed. For a video this is only the time
 # until Google accepts it: from then on a restarted Basar can pick it up again.
@@ -292,6 +305,32 @@ async def start_video_generation(
     return row
 
 
+async def resume_videos(
+    client: Client,
+    *,
+    omni: GeminiOmni = _omni,
+    clock: Clock = _clock,
+    run_in_background: BackgroundRunner = run_in_background,
+) -> None:
+    """Pick up every video that Google accepted before Basar stopped; for application startup.
+
+    Tries until the database answers: these videos never read as stuck, so without
+    this they would stay in progress.
+    """
+    while True:
+        try:
+            rows = await asyncio.to_thread(_videos_at_google, client)
+            break
+        except Exception:
+            logger.exception("could not look for videos to resume, trying again")
+            await clock.sleep(RESUME_RETRY_SECONDS)
+    for row in rows:
+        logger.info(
+            "video resumed generation_id=%s brand_id=%s", row["id"], row["brand_id"]
+        )
+        run_in_background(_resume_video(client, row, omni, clock))
+
+
 def _insert_pending(
     client: Client,
     brand_id: str,
@@ -352,7 +391,7 @@ async def _make_image(
     Everything but the Provider call is blocking (database, Vault, storage, image
     processing), so it runs in a worker thread and the event loop stays free.
     """
-    async with _failures_marked(client, brand, row, _clock):
+    async with _failures_marked(client, row, _clock):
         request = await asyncio.to_thread(_claim, client, brand, row, active_key)
         if request is None:
             logger.warning("generate skipped, no longer pending generation_id=%s", row["id"])
@@ -370,7 +409,7 @@ async def _make_video(
     clock: Clock,
 ) -> None:
     """Drive a pending video Generation to `succeeded` or `failed`. Never raises."""
-    async with _failures_marked(client, brand, row, clock):
+    async with _failures_marked(client, row, clock):
         api_key = await asyncio.to_thread(_claim_video, client, row, active_key, clock.now())
         if api_key is None:
             logger.warning("generate skipped, no longer pending generation_id=%s", row["id"])
@@ -379,10 +418,18 @@ async def _make_video(
         [row] = await asyncio.to_thread(
             _update_processing, client, row["id"], {"provider_request_id": interaction_id}
         )
-        if not await _completed_in_time(client, row, api_key, omni, clock):
-            return
-        video = await omni.download(api_key=api_key, interaction_id=interaction_id)
-        await asyncio.to_thread(_store_video, client, brand, row, active_key, video, clock)
+        await _collect_video(client, brand, row, active_key, api_key, omni, clock)
+
+
+async def _resume_video(client: Client, row: dict, omni: GeminiOmni, clock: Clock) -> None:
+    """Drive a video that Google accepted to `succeeded` or `failed`. Never raises."""
+    async with _failures_marked(client, row, clock):
+        try:
+            active_key, api_key = await asyncio.to_thread(_key_for, client, row)
+        except MissingProviderKeyError as exc:
+            raise ProviderError(exc.code, _KEY_GONE_MESSAGE) from exc
+        brand = await asyncio.to_thread(_brand_of, client, row)
+        await _collect_video(client, brand, row, active_key, api_key, omni, clock)
 
 
 async def _create_interaction(row: dict, api_key: str, omni: GeminiOmni, clock: Clock) -> str:
@@ -402,6 +449,25 @@ async def _create_interaction(row: dict, api_key: str, omni: GeminiOmni, clock: 
         if exc.code != "TIMEOUT":
             raise
         raise ProviderError("TIMEOUT", _CREATE_TIMEOUT_MESSAGE) from exc
+
+
+async def _collect_video(
+    client: Client,
+    brand: OwnedBrand,
+    row: dict,
+    active_key: dict,
+    api_key: str,
+    omni: GeminiOmni,
+    clock: Clock,
+) -> None:
+    """Wait for Google to make the video, then copy it into Storage.
+
+    Two processes may do this for one video, such as the old and the new container
+    during a deploy. Only the first to change its status does; the other one's changes
+    find the Generation no longer processing.
+    """
+    if await _completed_in_time(client, row, api_key, omni, clock):
+        await _copy_video(client, brand, row, active_key, api_key, omni, clock)
 
 
 async def _completed_in_time(
@@ -443,6 +509,40 @@ async def _completed_in_time(
     return False
 
 
+async def _copy_video(
+    client: Client,
+    brand: OwnedBrand,
+    row: dict,
+    active_key: dict,
+    api_key: str,
+    omni: GeminiOmni,
+    clock: Clock,
+) -> None:
+    """Bring the finished clip into Storage; the Generation fails after COPY_TRIES tries.
+
+    Google keeps the clip for days, so each try reads it from there again.
+    """
+    for failed_tries in range(COPY_TRIES):
+        if failed_tries:
+            await clock.sleep(COPY_BACKOFF_SECONDS * 2 ** (failed_tries - 1))
+        try:
+            video = await omni.download(
+                api_key=api_key, interaction_id=row["provider_request_id"]
+            )
+            await asyncio.to_thread(_store_video, client, brand, row, active_key, video, clock)
+            return
+        except Exception as exc:
+            if isinstance(exc, ProviderError) and exc.code == "EMPTY_RESPONSE":
+                # Google made no clip, so there is nothing to copy.
+                raise
+            logger.warning("copying video failed generation_id=%s", row["id"], exc_info=True)
+
+    await asyncio.to_thread(
+        _mark_failed, client, row["id"], "STORAGE_FAILED", _COPY_FAILED_MESSAGE, clock.now()
+    )
+    await asyncio.to_thread(_remove_unused_files, client, row)
+
+
 async def _cancel(omni: GeminiOmni, api_key: str, interaction_id: str) -> None:
     """Ask Google to stop making a video, best effort."""
     try:
@@ -452,12 +552,10 @@ async def _cancel(omni: GeminiOmni, api_key: str, interaction_id: str) -> None:
 
 
 @asynccontextmanager
-async def _failures_marked(
-    client: Client, brand: OwnedBrand, row: dict, clock: Clock
-) -> AsyncIterator[None]:
+async def _failures_marked(client: Client, row: dict, clock: Clock) -> AsyncIterator[None]:
     """Turn anything raised while making a Generation into a `failed` row. Never raises."""
     generation_id = row["id"]
-    brand_id = brand.id
+    brand_id = row["brand_id"]
     try:
         yield
     except ProviderError as e:
@@ -566,19 +664,11 @@ def _store_video(
 ) -> None:
     """Store the clip and its first frame, finish the row."""
     poster = first_frame_jpeg(video)
-    folder = f"brands/{brand.id}/generations/{row['id']}"
-    video_path, poster_path = f"{folder}.mp4", f"{folder}.jpg"
+    video_path, poster_path = _video_files(row)
     bucket = client.storage.from_(settings.VIDEO_STORAGE_BUCKET)
-    try:
-        bucket.upload(poster_path, poster, {"content-type": "image/jpeg", "upsert": "false"})
-        bucket.upload(video_path, video, {"content-type": "video/mp4", "upsert": "false"})
-    except Exception:
-        # Both paths: an upload that timed out here may still have been stored.
-        try:
-            bucket.remove([video_path, poster_path])
-        except Exception:  # noqa: BLE001 - the upload's own error matters more
-            logger.warning("could not remove files of a failed video generation_id=%s", row["id"])
-        raise
+    # Upserts, because an earlier try or another poller may have stored the same files.
+    bucket.upload(poster_path, poster, {"content-type": "image/jpeg", "upsert": "true"})
+    bucket.upload(video_path, video, {"content-type": "video/mp4", "upsert": "true"})
     if not _finish(
         client,
         brand,
@@ -587,7 +677,36 @@ def _store_video(
         {"video_path": video_path, "poster_path": poster_path},
         clock.now(),
     ):
-        bucket.remove([video_path, poster_path])
+        _remove_unused_files(client, row)
+
+
+def _video_files(row: dict) -> tuple[str, str]:
+    """Where a video's clip and first frame go in Storage."""
+    folder = f"brands/{row['brand_id']}/generations/{row['id']}"
+    return f"{folder}.mp4", f"{folder}.jpg"
+
+
+def _remove_unused_files(client: Client, row: dict) -> None:
+    """Remove the files of a video that is no longer processing, best effort.
+
+    They stay when it succeeded: another poller finished it, with these same files.
+    """
+    try:
+        current = (
+            client.table("generations")
+            .select("status")
+            .eq("id", row["id"])
+            .maybe_single()
+            .execute()
+        )
+        if current is not None and current.data["status"] == _SUCCEEDED:
+            return
+        client.storage.from_(settings.VIDEO_STORAGE_BUCKET).remove(list(_video_files(row)))
+    except Exception:
+        logger.warning(
+            "could not remove files of an unfinished video generation_id=%s",
+            row["id"], exc_info=True,
+        )
 
 
 def _finish(
@@ -600,8 +719,8 @@ def _finish(
 ) -> bool:
     """Move a processing Generation to `succeeded` with its `result` columns.
 
-    False when it was reported as failed (see STUCK_AFTER) or deleted while we
-    worked: the caller then removes the files it stored, so none is orphaned.
+    False when it was reported as failed (see STUCK_AFTER), deleted, or finished by
+    another poller while we worked: the caller then removes files nobody uses.
     """
     generation_id = row["id"]
     now_iso = now.isoformat()
@@ -848,6 +967,34 @@ def _active_key(client: Client, brand_id: str, provider: str) -> dict:
     if result is None or result.data is None:
         raise MissingProviderKeyError(provider)
     return result.data
+
+
+def _videos_at_google(client: Client) -> list[dict]:
+    """The videos of every Brand that Google accepted and Basar has not finished."""
+    rows = (
+        client.table("generations")
+        .select("*")
+        .eq("kind", GenerationKindEnum.video.value)
+        .eq("status", _PROCESSING)
+        .execute()
+        .data
+    )
+    return [row for row in rows if row["provider_request_id"]]
+
+
+def _brand_of(client: Client, row: dict) -> OwnedBrand:
+    """The Generation's Brand, for work that no User's request is behind."""
+    result = client.table("brands").select("*").eq("id", row["brand_id"]).single().execute()
+    return OwnedBrand.from_row(result.data)
+
+
+def _key_for(client: Client, row: dict) -> tuple[dict, str]:
+    """The Brand's active Provider Key for a Generation, and its secret."""
+    active_key = _active_key(client, row["brand_id"], row["provider"])
+    api_key = read_secret(active_key["vault_secret_id"], client)
+    if not api_key:
+        raise MissingProviderKeyError(row["provider"])
+    return active_key, api_key
 
 
 def _mark_failed(

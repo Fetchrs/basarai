@@ -87,7 +87,8 @@ class FakeOmni:
     """Stands in for GeminiOmni: each `create` plays the next script, in order.
 
     A script is what `get` answers on each poll, the last answer repeating; an
-    exception in it is raised. `create_error` makes `create` fail instead.
+    exception in it is raised. `create_error` makes `create` fail instead. As at
+    Google, only the key that created an interaction can use it.
     """
 
     def __init__(
@@ -102,10 +103,13 @@ class FakeOmni:
         self.requests: list[dict] = []
         self._waiting = list(scripts)
         self._running: dict[str, list[Interaction | ProviderError]] = {}
+        self._keys: dict[str, str] = {}
         # Called with the interaction id on every poll, so a test can look in between.
         self.on_get = lambda _interaction_id: None
         # Awaited while `create` runs, so a test can make it slow or act meanwhile.
         self.on_create = AsyncMock()
+        # Called with the interaction id on every download, and may raise to fail it.
+        self.on_download = lambda _interaction_id: None
         # Called with the interaction id on every cancel, failed ones included.
         self.on_cancel = lambda _interaction_id: None
         self.cancel_requests: list[str] = []
@@ -117,9 +121,15 @@ class FakeOmni:
             raise self.create_error
         interaction_id = f"int_{len(self.requests)}"
         self._running[interaction_id] = list(self._waiting.pop(0))
+        self._keys[interaction_id] = request["api_key"]
         return interaction_id
 
+    def _check_key(self, api_key: str, interaction_id: str) -> None:
+        if api_key != self._keys[interaction_id]:
+            raise ProviderError("INVALID_KEY", "Your provider key was rejected.")
+
     async def get(self, *, api_key: str, interaction_id: str) -> Interaction:
+        self._check_key(api_key, interaction_id)
         self.on_get(interaction_id)
         script = self._running[interaction_id]
         answer = script.pop(0) if len(script) > 1 else script[0]
@@ -128,6 +138,7 @@ class FakeOmni:
         return answer
 
     async def cancel(self, *, api_key: str, interaction_id: str) -> None:
+        self._check_key(api_key, interaction_id)
         self.cancel_requests.append(interaction_id)
         self.on_cancel(interaction_id)
         if self.cancel_error is not None:
@@ -136,6 +147,8 @@ class FakeOmni:
         self._running[interaction_id] = [Interaction("failed", cancelled)]
 
     async def download(self, *, api_key: str, interaction_id: str) -> bytes:
+        self._check_key(api_key, interaction_id)
+        self.on_download(interaction_id)
         return self.clip
 
 
@@ -224,10 +237,12 @@ class _Bucket:
         self.store = store
         self.files = store.buckets[name]
 
-    def upload(self, path, data, _options=None):
+    def upload(self, path, data, options=None):
         self.store.note_call()
         if self.store.refused_upload and path.endswith(self.store.refused_upload):
-            raise FakeStorageError("Storage unavailable")
+            raise self.store.upload_error
+        if path in self.files and (options or {}).get("upsert") != "true":
+            raise FakeStorageError("The resource already exists", status=409, code="Duplicate")
         self.files[path] = data
         return SimpleNamespace(path=path)
 
@@ -450,8 +465,9 @@ class FakeSupabase:
         }
         self.secrets: dict[str, str] = {}
         self.storage_error: Exception | None = None
-        # Uploads to a path with this ending fail.
+        # Uploads to a path with this ending raise `upload_error`.
         self.refused_upload: str | None = None
+        self.upload_error: BaseException = FakeStorageError("Storage unavailable")
         self.storage = _Storage(self)
         self._owner_locks: dict[str, threading.Lock] = {}
         self._owner_locks_guard = threading.Lock()
