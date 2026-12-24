@@ -257,9 +257,14 @@ def test_logo_none_mode():
 # --- Video prompts ---
 
 
-def _video_prompt(brand_context=None, aspect_ratio="9:16", user_prompt=USER_PROMPT) -> str:
+def _video_prompt(
+    brand_context=None, aspect_ratio="9:16", user_prompt=USER_PROMPT, with_logo=False
+) -> str:
     return compose_video_prompt(
-        user_prompt=user_prompt, brand_context=brand_context, aspect_ratio=aspect_ratio
+        user_prompt=user_prompt,
+        brand_context=brand_context,
+        aspect_ratio=aspect_ratio,
+        with_logo=with_logo,
     )
 
 
@@ -394,3 +399,19 @@ def test_brand_colors_with_the_same_name_are_named_once_in_order():
     context = BrandContext(name="Acme", colors=["#FFFFFF", "#2563EB", "#1D4ED8"])
 
     assert "Brand colors: white, bright blue —" in _video_prompt(context)
+
+
+def test_a_video_prompt_with_the_logo_asks_to_show_it_right_before_the_request():
+    result = _video_prompt(SAMPLE_BRAND, with_logo=True)
+
+    assert result.index("=== COMPOSITION ===") < result.index("=== LOGO ===")
+    assert result.endswith(
+        "=== LOGO ===\n"
+        "The extra image is the brand's logo. Show it clearly at least once, for example "
+        "on a sign, a package or the final frame, without changing its shape or colors."
+        f"\n\n=== VIDEO REQUEST ===\n{USER_PROMPT}"
+    )
+
+
+def test_a_video_prompt_without_the_logo_never_mentions_one():
+    assert "logo" not in _video_prompt(SAMPLE_BRAND).lower()

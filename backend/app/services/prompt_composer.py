@@ -203,9 +203,16 @@ def _rgb(hex_code: str) -> bytes:
 
 
 def compose_video_prompt(
-    *, user_prompt: str, brand_context: BrandContext | None, aspect_ratio: str
+    *,
+    user_prompt: str,
+    brand_context: BrandContext | None,
+    aspect_ratio: str,
+    with_logo: bool = False,
 ) -> str:
-    """The prompt for one video: the image prompt's layers, written for motion and sound."""
+    """The prompt for one video: the image prompt's layers, written for motion and sound.
+
+    `with_logo` is for a video whose request also carries the Logo as an image.
+    """
     sections: list[str] = []
 
     # Layer 1: System role, and the rules every video keeps
@@ -257,7 +264,13 @@ def compose_video_prompt(
     # Layer 3: Composition guidance (always present)
     sections.append(f"=== COMPOSITION ===\n{VIDEO_SHAPE_NOTES[aspect_ratio]}")
 
-    # Layer 4, the Logo, is left out: Omni isn't shown the Logo yet.
+    # Layer 4: Logo (conditional)
+    if with_logo:
+        sections.append(
+            "=== LOGO ===\n"
+            "The extra image is the brand's logo. Show it clearly at least once, for example "
+            "on a sign, a package or the final frame, without changing its shape or colors."
+        )
 
     # Layer 5: User request (always last)
     sections.append(f"=== VIDEO REQUEST ===\n{user_prompt}")
