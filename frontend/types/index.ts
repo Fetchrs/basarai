@@ -215,6 +215,22 @@ export interface GenerationProviderBreakdown {
   gemini: number
 }
 
+export interface GenerationKindBreakdown {
+  image: number
+  video: number
+}
+
+export interface FailureCount {
+  error_code: string
+  images: number
+  videos: number
+}
+
+export interface VideoSeconds {
+  median: number
+  p90: number
+}
+
 export interface AdminStats {
   total_accounts: number
   total_brands: number
@@ -225,6 +241,11 @@ export interface AdminStats {
   generations_last_30d: number
   brand_kits_complete: number
   active_provider_keys: number
+  generations_by_kind: GenerationKindBreakdown
+  video_spend_last_30d_usd: number
+  failures_last_30d: FailureCount[]
+  video_seconds_last_30d: VideoSeconds | null
+  gemini_keys_without_video_access: number
 }
 
 export interface AdminBrandListItem {
@@ -234,6 +255,7 @@ export interface AdminBrandListItem {
   owner_full_name: string | null
   kit_status: string
   generation_count: number
+  video_count: number
   has_active_key: boolean
   created_at: string
 }
