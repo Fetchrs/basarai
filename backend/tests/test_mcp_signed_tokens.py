@@ -16,7 +16,7 @@ from app.mcp_server import auth
 from app.mcp_server.auth import ClerkOAuthTokenVerifier
 from app.mcp_server.server import build_mcp_server
 from tests.fakes import FakeSupabase
-from tests.mcp_support import BASE_URL, agent_session, no_videos_to_resume
+from tests.mcp_support import BASE_URL, agent_session, no_generations_to_scan
 from tests.test_mcp_auth import (  # noqa: F401  (pytest fixtures)
     PROFILE_ID,
     oauth_token,
@@ -33,7 +33,7 @@ PRM_URL = f"{_resource.scheme}://{_resource.netloc}/.well-known/oauth-protected-
 async def clerk_protected_app(db: FakeSupabase):
     app = create_app(
         mcp_server=build_mcp_server(token_verifier=ClerkOAuthTokenVerifier()),
-        resume_videos=no_videos_to_resume,
+        keep_scanning=no_generations_to_scan,
     )
     with patch.object(auth, "get_service_client", lambda: db):
         async with app.router.lifespan_context(app):

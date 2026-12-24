@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Callable, Coroutine
 from contextlib import asynccontextmanager
 from typing import Any
@@ -17,23 +18,26 @@ from app.routers import admin, brands, generations, health, keys, kit, me
 from app.services import generations as generation_service
 
 
-async def _resume_videos() -> None:
-    await generation_service.resume_videos(get_service_client())
+async def _keep_scanning() -> None:
+    await generation_service.keep_scanning_generations(get_service_client())
 
 
 def create_app(
     mcp_server: FastMCP | None = None,
-    resume_videos: Callable[[], Coroutine[Any, Any, None]] = _resume_videos,
+    keep_scanning: Callable[[], Coroutine[Any, Any, None]] = _keep_scanning,
 ) -> FastAPI:
-    """The API. `resume_videos` runs in the background when it starts; tests pass their own."""
+    """The API. `keep_scanning` runs in the background while the app does; tests pass their own."""
     mcp_server = mcp_server or build_mcp_server(ClerkOAuthTokenVerifier())
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         async with mcp_server.session_manager.run():
             # In the background, so a slow database does not hold up the health check.
-            generation_service.run_in_background(resume_videos())
-            yield
+            scanning = asyncio.create_task(keep_scanning())
+            try:
+                yield
+            finally:
+                scanning.cancel()
 
     app = FastAPI(
         title="Basar AI API",

@@ -2,6 +2,8 @@
 
 Starting a Generation stores it as `pending` and returns; a background task makes
 the image or video and moves the row through `processing` to `succeeded` or `failed`.
+That task dies with the process, so a scan on a timer goes on with the videos Google
+still has, and fails the Generations that nothing can finish.
 
 Each function takes the OwnedBrand from `brands.get_owned_brand`; a Generation
 that belongs to another Brand reads as GenerationNotFoundError. Rows are returned as
@@ -13,8 +15,8 @@ import base64
 import json
 import logging
 from binascii import Error as BinasciiError
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from math import gcd
@@ -100,10 +102,11 @@ VIDEO_TIMEOUT_SECONDS = 600.0
 # starts at COPY_BACKOFF_SECONDS and doubles.
 COPY_TRIES = 3
 COPY_BACKOFF_SECONDS = 5.0
-RESUME_RETRY_SECONDS = 30.0
+# How often a running Basar looks for videos to go on with and for stuck Generations.
+SCAN_SECONDS = 30.0
 # Background work dies with the process. A Generation still in progress after this long
 # has no work left behind it, so it reads as failed. For a video this is only the time
-# until Google accepts it: from then on a restarted Basar can pick it up again.
+# until Google accepts it: from then on a scan can pick it up again.
 STUCK_AFTER = {
     GenerationKindEnum.image.value: timedelta(seconds=PROVIDER_TIMEOUT_SECONDS + 120),
     GenerationKindEnum.video.value: timedelta(seconds=CREATE_TIMEOUT_SECONDS + 60),
@@ -180,6 +183,8 @@ _clock = Clock()
 
 # Strong references, so running Generations are not garbage-collected mid-flight.
 _background_tasks: set[asyncio.Task] = set()
+# The ids of the videos this process is working on, so a scan leaves them alone.
+_videos_in_hand: set[str] = set()
 
 
 def generation_options() -> GenerationOptions:
@@ -335,30 +340,44 @@ async def start_video_generation(
     return row
 
 
-async def resume_videos(
+async def keep_scanning_generations(
+    client: Client, *, omni: GeminiOmni = _omni, clock: Clock = _clock
+) -> None:
+    """Scan now and then every SCAN_SECONDS, for as long as the app runs.
+
+    One scan at startup would miss a video: during a deploy, the old container can save
+    an interaction id after the new one has looked, and then stop.
+    """
+    while True:
+        try:
+            await scan_generations(client, omni=omni, clock=clock)
+        except Exception:
+            logger.exception("could not scan the Generations in progress, trying again")
+        await clock.sleep(SCAN_SECONDS)
+
+
+async def scan_generations(
     client: Client,
     *,
     omni: GeminiOmni = _omni,
     clock: Clock = _clock,
     run_in_background: BackgroundRunner = run_in_background,
 ) -> None:
-    """Pick up every video that Google accepted before Basar stopped; for application startup.
+    """Go on with the videos Google accepted, and fail the stuck Generations, of every Brand.
 
-    Tries until the database answers: these videos never read as stuck, so without
-    this they would stay in progress.
+    Videos this process is already working on are left alone.
     """
-    while True:
-        try:
-            rows = await asyncio.to_thread(_videos_at_google, client)
-            break
-        except Exception:
-            logger.exception("could not look for videos to resume, trying again")
-            await clock.sleep(RESUME_RETRY_SECONDS)
+    in_hand = set(_videos_in_hand)
+    rows = await asyncio.to_thread(_in_progress, client)
+    # Those that finished while the database answered are still in `rows`, as they were.
+    in_hand |= _videos_in_hand
     for row in rows:
-        logger.info(
-            "video resumed generation_id=%s brand_id=%s", row["id"], row["brand_id"]
-        )
-        run_in_background(_resume_video(client, row, omni, clock))
+        if _is_at_google(row) and row["id"] not in in_hand:
+            logger.info(
+                "video resumed generation_id=%s brand_id=%s", row["id"], row["brand_id"]
+            )
+            run_in_background(_resume_video(client, row, omni, clock))
+    await asyncio.to_thread(_fail_stuck, client, rows, clock.now())
 
 
 def _insert_pending(
@@ -481,32 +500,37 @@ async def _make_video(
     clock: Clock,
 ) -> None:
     """Drive a pending video Generation to `succeeded` or `failed`. Never raises."""
-    async with _failures_marked(client, row, clock):
-        api_key = await asyncio.to_thread(_claim_video, client, row, active_key, clock.now())
-        if api_key is None:
+    async with _in_hand(row), _failures_marked(client, row, clock):
+        claimed = await asyncio.to_thread(_claim_video, client, row, active_key, clock.now())
+        if claimed is None:
             logger.warning("generate skipped, no longer pending generation_id=%s", row["id"])
             return
+        api_key, row = claimed
         run = VideoRun(client, brand, row, active_key, api_key, omni, clock)
         interaction_id = await _create_interaction(run)
-        accepted = await asyncio.to_thread(
-            _update_processing, client, row["id"], {"provider_request_id": interaction_id}
-        )
+        try:
+            accepted = await _save_interaction_id(run, interaction_id)
+        except Exception:
+            await _cancel(omni, api_key, interaction_id)
+            raise
         if not accepted:
             logger.warning("video deleted before Google accepted it generation_id=%s", row["id"])
             await _cancel(omni, api_key, interaction_id)
             return
-        await _collect_video(replace(run, row=accepted[0]))
+        with _left_for_the_next_scan(row):
+            await _collect_video(replace(run, row=accepted[0]))
 
 
 async def _resume_video(client: Client, row: dict, omni: GeminiOmni, clock: Clock) -> None:
     """Drive a video that Google accepted to `succeeded` or `failed`. Never raises."""
-    async with _failures_marked(client, row, clock):
-        try:
-            active_key, api_key = await asyncio.to_thread(_key_for, client, row)
-        except MissingProviderKeyError as exc:
-            raise ProviderError(exc.code, VIDEO_ERROR_MESSAGES[exc.code]) from exc
-        brand = await asyncio.to_thread(_brand_of, client, row)
-        await _collect_video(VideoRun(client, brand, row, active_key, api_key, omni, clock))
+    async with _in_hand(row), _failures_marked(client, row, clock):
+        with _left_for_the_next_scan(row):
+            try:
+                active_key, api_key = await asyncio.to_thread(_key_for, client, row)
+            except MissingProviderKeyError as exc:
+                raise ProviderError(exc.code, VIDEO_ERROR_MESSAGES[exc.code]) from exc
+            brand = await asyncio.to_thread(_brand_of, client, row)
+            await _collect_video(VideoRun(client, brand, row, active_key, api_key, omni, clock))
 
 
 async def _create_interaction(run: VideoRun) -> str:
@@ -558,6 +582,35 @@ async def _create_without_a_refused_logo(
         return await omni.create(logo=None, prompt=prompt_without_logo_image, **request)
 
 
+async def _save_interaction_id(run: VideoRun, interaction_id: str) -> list[dict]:
+    """Store Google's id for the video; returns the changed row, or none if it is gone.
+
+    The id is the only way to a clip the User pays for, so this tries for as long as
+    Google may take to make it.
+    """
+    while True:
+        try:
+            return await asyncio.to_thread(
+                _update_processing,
+                run.client,
+                run.row["id"],
+                {"provider_request_id": interaction_id},
+            )
+        except Exception:
+            if run.clock.now() >= _deadline(run.row):
+                raise
+            logger.warning(
+                "could not save the interaction id, trying again generation_id=%s",
+                run.row["id"], exc_info=True,
+            )
+        await run.clock.sleep(VIDEO_POLL_SECONDS)
+
+
+def _deadline(row: dict) -> datetime:
+    """When Google's time to make a video that was sent runs out."""
+    return datetime.fromisoformat(row["sent_at"]) + timedelta(seconds=VIDEO_TIMEOUT_SECONDS)
+
+
 async def _collect_video(run: VideoRun) -> None:
     """Wait for Google to make the video, then copy it into Storage.
 
@@ -577,23 +630,21 @@ async def _completed_in_time(run: VideoRun) -> bool:
     """
     row, clock = run.row, run.clock
     interaction_id = row["provider_request_id"]
-    deadline = datetime.fromisoformat(row["sent_at"]) + timedelta(seconds=VIDEO_TIMEOUT_SECONDS)
     while True:
         try:
             interaction = await run.omni.get(api_key=run.api_key, interaction_id=interaction_id)
-        except ProviderError as exc:
-            if exc.code not in _POLL_AGAIN_CODES:
+        except Exception as exc:
+            if isinstance(exc, ProviderError) and exc.code not in _POLL_AGAIN_CODES:
                 raise
             logger.warning(
-                "video poll failed, trying again interaction_id=%s code=%s",
-                interaction_id, exc.code,
+                "video poll failed, trying again interaction_id=%s", interaction_id, exc_info=True
             )
         else:
             if interaction.error is not None:
                 raise interaction.error
             if interaction.status == "completed":
                 return True
-        if clock.now() >= deadline:
+        if clock.now() >= _deadline(row):
             break
         await clock.sleep(VIDEO_POLL_SECONDS)
 
@@ -653,38 +704,68 @@ async def _cancel(omni: GeminiOmni, api_key: str, interaction_id: str) -> None:
 
 
 @asynccontextmanager
+async def _in_hand(row: dict) -> AsyncIterator[None]:
+    """Keep this process's scans off a video while it is being worked on."""
+    _videos_in_hand.add(row["id"])
+    try:
+        yield
+    finally:
+        _videos_in_hand.discard(row["id"])
+
+
+@contextmanager
+def _left_for_the_next_scan(row: dict) -> Iterator[None]:
+    """Keep a video that Google has `processing` when something in Basar goes wrong.
+
+    Only a ProviderError says the video itself can't be had. Anything else, such as a
+    database that is away, may pass, and the User pays for the clip either way.
+    """
+    try:
+        yield
+    except ProviderError:
+        raise
+    except Exception:
+        logger.exception("could not go on with a video for now generation_id=%s", row["id"])
+
+
+@asynccontextmanager
 async def _failures_marked(client: Client, row: dict, clock: Clock) -> AsyncIterator[None]:
-    """Turn anything raised while making a Generation into a `failed` row. Never raises."""
+    """Turn anything raised while making a Generation into a `failed` row. Never raises.
+
+    When the failure can't be stored either, a scan fails the Generation later.
+    """
     generation_id = row["id"]
     brand_id = row["brand_id"]
     try:
-        yield
-    except ProviderError as e:
-        # First, so whoever sees the failure also sees the flag.
-        if e.code == "VIDEO_NOT_AVAILABLE":
-            await asyncio.to_thread(_flag_key_without_video, client, row)
-        await asyncio.to_thread(
-            _mark_failed, client, generation_id, e.code, e.user_message, clock.now()
-        )
-        logger.info(
-            "generate failed code=%s generation_id=%s brand_id=%s",
-            e.code, generation_id, brand_id,
-        )
-    except Exception:
-        logger.exception(
-            "generate pipeline unexpected error generation_id=%s brand_id=%s",
-            generation_id, brand_id,
-        )
         try:
+            yield
+        except ProviderError as e:
+            # First, so whoever sees the failure also sees the flag.
+            if e.code == "VIDEO_NOT_AVAILABLE":
+                await asyncio.to_thread(_flag_key_without_video, client, row)
+            await asyncio.to_thread(
+                _mark_failed, client, generation_id, e.code, e.user_message, clock.now()
+            )
+            logger.info(
+                "generate failed code=%s generation_id=%s brand_id=%s",
+                e.code, generation_id, brand_id,
+            )
+        except Exception:
+            logger.exception(
+                "generate pipeline unexpected error generation_id=%s brand_id=%s",
+                generation_id, brand_id,
+            )
             await asyncio.to_thread(
                 _mark_failed, client, generation_id, "INTERNAL_ERROR", "Internal error", clock.now()
             )
-        except Exception:
-            logger.exception("could not mark generation failed generation_id=%s", generation_id)
+    except Exception:
+        logger.exception("could not mark generation failed generation_id=%s", generation_id)
 
 
-def _claim_video(client: Client, row: dict, active_key: dict, now: datetime) -> str | None:
-    """Move the video to `processing`, about to be sent; returns the Gemini API key.
+def _claim_video(
+    client: Client, row: dict, active_key: dict, now: datetime
+) -> tuple[str, dict] | None:
+    """Move the video to `processing`, about to be sent; returns the Gemini API key and the row.
 
     Returns None when the Generation is no longer pending, so it has no work left.
     """
@@ -697,7 +778,7 @@ def _claim_video(client: Client, row: dict, active_key: dict, now: datetime) -> 
         .execute()
         .data
     )
-    return api_key if claimed else None
+    return (api_key, claimed[0]) if claimed else None
 
 
 def _video_prompts(run: VideoRun) -> tuple[str, str]:
@@ -1063,16 +1144,19 @@ def read_first_frame(client: Client, row: dict) -> bytes:
 
 def fail_stuck_generations(client: Client, brand: OwnedBrand) -> None:
     """Mark the Brand's Generations that have no work left behind them as failed."""
-    in_progress = (
-        client.table("generations")
-        .select("*")
-        .eq("brand_id", brand.id)
-        .in_("status", list(IN_PROGRESS_STATUSES))
-        .execute()
-        .data
-    )
-    now = _clock.now()
-    for row in in_progress or []:
+    _fail_stuck(client, _in_progress(client, brand.id), _clock.now())
+
+
+def _in_progress(client: Client, brand_id: str | None = None) -> list[dict]:
+    """The unfinished Generations of one Brand, or of every Brand, oldest first."""
+    query = client.table("generations").select("*").in_("status", list(IN_PROGRESS_STATUSES))
+    if brand_id is not None:
+        query = query.eq("brand_id", brand_id)
+    return query.order("created_at").execute().data or []
+
+
+def _fail_stuck(client: Client, rows: list[dict], now: datetime) -> None:
+    for row in rows:
         if _is_stuck(row, now):
             _mark_stuck(client, row, now)
 
@@ -1204,19 +1288,6 @@ def _is_at_google(row: dict) -> bool:
     )
 
 
-def _videos_at_google(client: Client) -> list[dict]:
-    """The videos of every Brand that Google accepted and Basar has not finished."""
-    rows = (
-        client.table("generations")
-        .select("*")
-        .eq("kind", GenerationKindEnum.video.value)
-        .eq("status", _PROCESSING)
-        .execute()
-        .data
-    )
-    return [row for row in rows if _is_at_google(row)]
-
-
 def _brand_of(client: Client, row: dict) -> OwnedBrand:
     """The Generation's Brand, for work that no User's request is behind."""
     result = client.table("brands").select("*").eq("id", row["brand_id"]).single().execute()
@@ -1257,7 +1328,11 @@ def _failure(code: str, message: str, now: datetime) -> dict:
 
 def _is_stuck(row: dict, now: datetime) -> bool:
     """Whether the work behind the Generation is gone and nothing can pick it up again."""
-    if row["status"] not in IN_PROGRESS_STATUSES or row["provider_request_id"]:
+    if (
+        row["status"] not in IN_PROGRESS_STATUSES
+        or row["provider_request_id"]
+        or row["id"] in _videos_in_hand
+    ):
         return False
     since = datetime.fromisoformat(row["sent_at"] or row["created_at"])
     return now - since > STUCK_AFTER[row["kind"]]

@@ -363,6 +363,7 @@ class _Query:
         return [r for r in self.store.rows(self.table) if all(f(r) for f in self.filters)]
 
     def execute(self):
+        self.store.on_query(self.op, self.table)
         rows = getattr(self, f"_{self.op}")()
         if self.single_mode == "maybe":
             return SimpleNamespace(data=rows[0]) if rows else None
@@ -422,6 +423,7 @@ class _Rpc:
         self.store, self.fn, self.params = store, fn, params
 
     def execute(self):
+        self.store.on_query("rpc", self.fn)
         if self.fn == "read_vault_secret":
             return SimpleNamespace(data=self.store.secrets.get(self.params["secret_id"]))
         if self.fn == "insert_vault_secret":
@@ -494,6 +496,9 @@ class FakeSupabase:
         self.storage = _Storage(self)
         self._owner_locks: dict[str, threading.Lock] = {}
         self._owner_locks_guard = threading.Lock()
+        # Called before every query with what it does ("select", "update", "rpc", ...) and the
+        # table or function it is for. It may raise to fail that query.
+        self.on_query = lambda _op, _name: None
         # Threads that made database or storage calls; the event loop's must never be one.
         self.calling_threads: set[int] = set()
 
