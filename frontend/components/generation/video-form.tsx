@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { Clapperboard, Loader2 } from 'lucide-react'
 import { DownloadButton } from '@/components/generation/download-button'
-import { ErrorMessage } from '@/components/generation/error-message'
+import { ErrorMessage, UnreachableNotice } from '@/components/generation/error-message'
 import { LogoModeSelector } from '@/components/generation/logo-mode-selector'
 import { PromptInput } from '@/components/generation/prompt-input'
 import { StartImageStrip } from '@/components/generation/start-image-strip'
@@ -12,6 +12,7 @@ import { VideoPresetSelector } from '@/components/generation/video-preset-select
 import { VideoStage } from '@/components/generation/video-stage'
 import { Button } from '@/components/ui/button'
 import { Eyebrow } from '@/components/ui/eyebrow'
+import { Notice } from '@/components/ui/notice'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useActiveKeys } from '@/hooks/use-active-keys'
 import { useGenerate } from '@/hooks/use-generate'
@@ -154,6 +155,7 @@ export function VideoForm({ brandId, brandHasLogo, initialStartImage, shown }: V
             </>
           )}
         </Button>
+        {state.status === 'submitting' && state.unreachable && <UnreachableNotice kind="video" />}
         {state.status === 'error' && (
           <ErrorMessage code={state.code} message={state.message} kind="video" brandId={brandId} />
         )}
@@ -168,6 +170,10 @@ export function VideoForm({ brandId, brandHasLogo, initialStartImage, shown }: V
           videoUrl={result?.video_url}
           videoLabel={result?.prompt}
         />
+        {state.status === 'success' &&
+          state.newWarnings.map((warning) => (
+            <Notice key={warning} variant="warning">{warning}</Notice>
+          ))}
         <div className="flex items-start justify-between gap-3">
           <p className="font-mono text-[12px] text-muted-foreground">
             {presetInfo.width} × {presetInfo.height} · {length}s · Gemini · {costEstimate}

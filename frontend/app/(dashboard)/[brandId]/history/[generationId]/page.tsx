@@ -18,7 +18,7 @@ export default function GenerationDetailPage({ params }: GenerationDetailPagePro
   const searchParams = useSearchParams()
   const backSearch = searchParams.toString() || undefined
 
-  const { detail, loading, error, notFound } = useGenerationDetail(brandId, generationId)
+  const { detail, loading, error, notFound, unreachable } = useGenerationDetail(brandId, generationId)
   const { deleteGeneration } = useDeleteGeneration(brandId)
 
   const handleDelete = useCallback(
@@ -70,6 +70,7 @@ export default function GenerationDetailPage({ params }: GenerationDetailPagePro
       detail={detail}
       brandId={brandId}
       backSearch={backSearch}
+      unreachable={unreachable}
       onDelete={handleDelete}
       onDeleted={handleDeleted}
     />

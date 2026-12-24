@@ -9,7 +9,7 @@ import { PresetSelector } from '@/components/generation/preset-selector'
 import { PromptInput } from '@/components/generation/prompt-input'
 import { ProviderSelector } from '@/components/generation/provider-selector'
 import { CanvasStage } from '@/components/generation/canvas-stage'
-import { ErrorMessage } from '@/components/generation/error-message'
+import { ErrorMessage, UnreachableNotice } from '@/components/generation/error-message'
 import { Button } from '@/components/ui/button'
 import { downloadFile } from '@/lib/download'
 import { PLATFORM_PRESETS } from '@/lib/presets'
@@ -149,6 +149,7 @@ export function GeneratorForm({ brandId, brandName, brandHasLogo }: GeneratorFor
               </>
             )}
           </Button>
+          {state.status === 'submitting' && state.unreachable && <UnreachableNotice kind="image" />}
           {state.status === 'error' && (
             <ErrorMessage code={state.code} message={state.message} kind="image" brandId={brandId} />
           )}

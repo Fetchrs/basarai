@@ -9,22 +9,27 @@ import { costEstimateText } from '@/lib/video'
 import type { GenerationDetail } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
 import { DownloadButton } from '@/components/generation/download-button'
-import { ErrorMessage } from '@/components/generation/error-message'
+import { ErrorMessage, UnreachableNotice } from '@/components/generation/error-message'
 import { DeleteGenerationDialog } from './delete-generation-dialog'
 import { StartImageLine } from './start-image-line'
 import { isGenerationFinal, STATUS_BADGE_VARIANT } from '@/lib/generation-poll'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Notice } from '@/components/ui/notice'
 
 interface HistoryDetailProps {
   detail: GenerationDetail
   brandId: string
   backSearch?: string
+  /** Whether Basar doesn't answer about this running Generation now. */
+  unreachable: boolean
   onDelete: () => Promise<DeleteGenerationOutcome>
   onDeleted: () => void
 }
 
-export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted }: HistoryDetailProps) {
+export function HistoryDetail({
+  detail, brandId, backSearch, unreachable, onDelete, onDeleted,
+}: HistoryDetailProps) {
   const preset = PLATFORM_PRESETS[detail.platform_preset]
   const backHref = `/${brandId}/history${backSearch ? `?${backSearch}` : ''}`
   const isVideo = detail.kind === 'video'
@@ -99,6 +104,8 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
         </div>
       )}
 
+      {running && unreachable && <UnreachableNotice kind={detail.kind} />}
+
       {shouldShowUnavailable && (
         <div className="flex min-h-64 items-center justify-center rounded-lg border border-dashed bg-surface-sunken p-6 text-center text-[13px] text-muted-foreground">
           Image unavailable. The saved metadata is still here, but the stored image could not be loaded.
@@ -152,6 +159,10 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
             backSearch={backSearch}
           />
         )}
+
+        {detail.warnings.map((warning) => (
+          <Notice key={warning} variant="warning">{warning}</Notice>
+        ))}
 
         {detail.status === 'failed' && detail.error_code && (
           <ErrorMessage

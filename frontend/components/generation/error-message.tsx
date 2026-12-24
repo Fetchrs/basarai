@@ -10,6 +10,16 @@ interface ErrorMessageProps {
   brandId: string
 }
 
+/** Shown while Basar doesn't answer about a Generation it is making. */
+export function UnreachableNotice({ kind }: { kind: GenerationKind }) {
+  return (
+    <Notice variant="warning">
+      Basar can&apos;t be reached right now. Your {kind} may still be running. This page keeps
+      trying.
+    </Notice>
+  )
+}
+
 export function ErrorMessage({ code, message, kind, brandId }: ErrorMessageProps) {
   const link = errorLink(code, kind, brandId)
   const external = link?.href.startsWith('https://')

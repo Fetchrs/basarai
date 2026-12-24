@@ -1,8 +1,10 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { apiRequest, ApiError } from '@/lib/api'
-import { isGenerationFinal, pollIntervalMs, waitForGeneration } from '@/lib/generation-poll'
+import { apiRequest } from '@/lib/api'
+import {
+  isGenerationFinal, isGone, pollIntervalMs, waitForGeneration,
+} from '@/lib/generation-poll'
 import type { GenerationDetail } from '@/types'
 
 interface UseGenerationDetailResult {
@@ -10,15 +12,16 @@ interface UseGenerationDetailResult {
   loading: boolean
   error: string | null
   notFound: boolean
+  /** Whether a running Generation can't be read now; `detail` is then the last read. */
+  unreachable: boolean
 }
-
-const isNotFound = (err: unknown) => err instanceof ApiError && err.code === 'GENERATION_NOT_FOUND'
 
 export function useGenerationDetail(brandId: string, generationId: string): UseGenerationDetailResult {
   const [detail, setDetail] = useState<GenerationDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [notFound, setNotFound] = useState(false)
+  const [unreachable, setUnreachable] = useState(false)
   const requestSeqRef = useRef(0)
 
   const readDetail = useCallback(
@@ -28,7 +31,7 @@ export function useGenerationDetail(brandId: string, generationId: string): UseG
 
   const showFailure = useCallback((err: unknown) => {
     setDetail(null)
-    if (isNotFound(err)) {
+    if (isGone(err)) {
       setNotFound(true)
     } else {
       setError(err instanceof Error ? err.message : 'Failed to load generation')
@@ -53,7 +56,7 @@ export function useGenerationDetail(brandId: string, generationId: string): UseG
   }, [readDetail, showFailure])
 
   // A running Generation is re-read until it is final, without flashing the loading
-  // state. Reading stops at once if it was deleted, and after a few failed reads in a row.
+  // state. Reading goes on while Basar can't be reached, and stops if it was deleted.
   const runningKind = detail !== null && !isGenerationFinal(detail.status) ? detail.kind : null
   useEffect(() => {
     if (runningKind === null) return
@@ -63,15 +66,16 @@ export function useGenerationDetail(brandId: string, generationId: string): UseG
       intervalMs: pollIntervalMs(runningKind),
       isCancelled,
       onRead: setDetail,
-      isPermanent: isNotFound,
+      onReachable: (reachable) => setUnreachable(!reachable),
     })
       .catch((err) => {
         if (!cancelled) showFailure(err)
       })
     return () => {
       cancelled = true
+      setUnreachable(false)
     }
   }, [runningKind, readDetail, showFailure])
 
-  return { detail, loading, error, notFound }
+  return { detail, loading, error, notFound, unreachable }
 }
