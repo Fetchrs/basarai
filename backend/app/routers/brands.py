@@ -17,15 +17,14 @@ from app.models.brand import (
     LogoUploadResponse,
     UpdateBrandRequest,
 )
-from app.models.generation import GenerationStatusEnum
 from app.routers.service_adapter import (
     domain_errors_as_http,
     error_response,
     owned_brand_or_404,
 )
 from app.services import brands as brand_service
+from app.services import generations as generation_service
 from app.services.brands import brand_logo_url
-from app.services.generations import stored_files
 
 logger = logging.getLogger(__name__)
 
@@ -77,20 +76,9 @@ async def delete_brand(
         )
     client = get_service_client()
 
-    # Step 1: Delete the Generations' images and videos from storage
-    gen_result = (
-        client.table("generations")
-        .select("kind,image_path,video_path,poster_path")
-        .eq("brand_id", str(brand_id))
-        .eq("status", GenerationStatusEnum.succeeded.value)
-        .execute()
-    )
-    for gen in gen_result.data or []:
-        bucket, paths = stored_files(gen)
-        try:
-            client.storage.from_(bucket).remove(paths)
-        except Exception as e:  # noqa: BLE001 - best effort, logged
-            logger.warning(f"Failed to delete generation files {paths}: {e}")
+    # Step 1: Delete the Generations and their files, and stop running videos.
+    # Before the keys go, because stopping a video needs one.
+    await generation_service.delete_all_generations(client, brand)
 
     # Step 2: Delete brand logo from storage
     if brand.logo_path:

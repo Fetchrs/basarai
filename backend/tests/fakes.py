@@ -6,6 +6,7 @@ writes return the affected rows, and a unique violation raises postgrest's
 APIError with the constraint name in its message.
 """
 
+import asyncio
 import io
 import re
 import subprocess
@@ -247,6 +248,17 @@ class FakeBackground:
             await self.queued.pop(0)
 
 
+def finish_during_delete(db: "FakeSupabase", background: FakeBackground) -> None:
+    """Run `background` when a Generation is about to go, itself or with its Brand."""
+
+    def finish(op, name):
+        if op == "delete" and name in ("generations", "brands"):
+            db.on_call = lambda _op, _name: None
+            asyncio.run(background.run_all())
+
+    db.on_call = finish
+
+
 class FakeStorageError(StorageException):
     def __init__(self, message: str, status: int = 500, code: str = "StorageError"):
         super().__init__(message)
@@ -434,6 +446,11 @@ class _Query:
     def _delete(self):
         doomed = self._matching()
         self.store.tables[self.table] = [r for r in self.store.rows(self.table) if r not in doomed]
+        if self.table == "brands":
+            # Every table with a brand_id has a foreign key that cascades.
+            brand_ids = {row["id"] for row in doomed}
+            for name, rows in self.store.tables.items():
+                self.store.tables[name] = [r for r in rows if r.get("brand_id") not in brand_ids]
         return [dict(r) for r in doomed]
 
 
@@ -449,6 +466,9 @@ class _Rpc:
             secret_id = str(uuid4())
             self.store.secrets[secret_id] = self.params["secret"]
             return SimpleNamespace(data=secret_id)
+        if self.fn == "delete_vault_secret":
+            self.store.secrets.pop(self.params["secret_id"], None)
+            return SimpleNamespace(data=None)
         if self.fn == "insert_pending_generation":
             return SimpleNamespace(data=self._insert_pending_generation())
         raise NotImplementedError(self.fn)

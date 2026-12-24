@@ -20,6 +20,7 @@ from tests.fakes import (
     Restart,
     ago,
     fail_next_call,
+    finish_during_delete,
     mp4,
 )
 from tests.mcp_support import running_app
@@ -873,6 +874,19 @@ async def test_a_video_deleted_before_google_accepts_it_is_cancelled_once_accept
 
     assert omni.cancel_requests == ["int_1"]
     assert db.rows("generations") == []
+
+
+@pytest.mark.asyncio
+async def test_a_video_that_finishes_while_it_is_being_deleted_leaves_no_files(db, brand, clock):
+    omni = FakeOmni([DONE], clip=mp4())
+    running = FakeBackground()
+    video = await _start(db, brand, omni, clock, running)
+    finish_during_delete(db, running)
+
+    await _delete(db, brand, video, omni)
+
+    assert running.queued == []
+    assert db.videos == {}
 
 
 @pytest.mark.asyncio

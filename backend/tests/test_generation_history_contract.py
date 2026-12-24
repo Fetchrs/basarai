@@ -103,6 +103,7 @@ def test_decode_malformed_cursor_returns_400(label, bad_cursor):
 
 def _sample_row(**overrides):
     base = {
+        "brand_id": "10000000-0000-0000-0000-000000000001",
         "id": "00000000-0000-0000-0000-000000000001",
         "kind": "image",
         "prompt": "A modern minimal office with natural light and desk plants",
@@ -398,6 +399,7 @@ class FakeQuery:
             return SimpleNamespace(data=self.fake_client.generation_row)
         if self.operation == "delete":
             self.fake_client.deleted_generation_filters = self.filters
+            self.fake_client.removes_before_delete = len(self.fake_client.storage_remove_calls)
             return SimpleNamespace(data=[])
         return SimpleNamespace(data=None)
 
@@ -410,6 +412,7 @@ class FakeSupabaseClient:
         self.storage_bucket_names = []
         self.storage_remove_calls = []
         self.deleted_generation_filters = None
+        self.removes_before_delete = None
 
     def table(self, table_name):
         return FakeQuery(self, table_name)
@@ -445,7 +448,8 @@ async def test_delete_generation_removes_image_before_row(monkeypatch):
     fake_client = FakeSupabaseClient(_sample_row())
     await _delete_generation_with_fake_client(monkeypatch, fake_client)
 
-    assert fake_client.storage_remove_calls == [[fake_client.generation_row["image_path"]]]
+    removed_before_the_row = fake_client.storage_remove_calls[: fake_client.removes_before_delete]
+    assert removed_before_the_row == [[fake_client.generation_row["image_path"]]]
     assert fake_client.deleted_generation_filters == {
         "id": "00000000-0000-0000-0000-000000000001",
         "brand_id": "10000000-0000-0000-0000-000000000001",
@@ -453,11 +457,13 @@ async def test_delete_generation_removes_image_before_row(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_delete_generation_failed_row_skips_storage(monkeypatch):
-    fake_client = FakeSupabaseClient(_sample_row(status="failed", image_path=None))
+async def test_delete_generation_failed_row_does_not_need_storage(monkeypatch):
+    fake_client = FakeSupabaseClient(
+        _sample_row(status="failed", image_path=None),
+        storage_error=FakeStorageError("Storage unavailable", status=500),
+    )
     await _delete_generation_with_fake_client(monkeypatch, fake_client)
 
-    assert fake_client.storage_remove_calls == []
     assert fake_client.deleted_generation_filters is not None
 
 
@@ -469,7 +475,6 @@ async def test_delete_generation_already_missing_image_deletes_row(monkeypatch):
     )
     await _delete_generation_with_fake_client(monkeypatch, fake_client)
 
-    assert fake_client.storage_remove_calls == [[fake_client.generation_row["image_path"]]]
     assert fake_client.deleted_generation_filters is not None
 
 

@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Itera
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from math import gcd
 from mimetypes import guess_type
 from typing import Any
@@ -123,6 +124,8 @@ STUCK_ERROR_MESSAGES = {
     ),
     GenerationKindEnum.video.value: VIDEO_ERROR_MESSAGES[STUCK_ERROR_CODE],
 }
+# What Supabase Storage takes in one request.
+_MOST_FILES_REMOVED_AT_ONCE = 1000
 # How many Generations one User may have in progress at once, across all their Brands.
 IN_PROGRESS_LIMIT = 3
 
@@ -901,13 +904,12 @@ def _store_image(
     client: Client, brand: OwnedBrand, row: dict, active_key: dict, result: ProviderResult
 ) -> None:
     """Fit the Provider's image to its Platform Preset, stamp the Logo, store it, finish the row."""
-    generation_id = row["id"]
     image_bytes = resize_to_preset(result.image_bytes, row["width"], row["height"])
     bucket = client.storage.from_(settings.STORAGE_BUCKET)
     if _stamps_logo(row):
         image_bytes = apply_watermark(image_bytes, bucket.download(brand.logo_path))
 
-    image_path = f"brands/{brand.id}/generations/{generation_id}.png"
+    [image_path] = _files_of(row)
     bucket.upload(image_path, image_bytes, {"content-type": "image/png", "upsert": "false"})
 
     finished = _finish(
@@ -925,7 +927,7 @@ def _store_image(
 def _store_video(run: VideoRun, video: bytes) -> None:
     """Stamp the Logo if the Logo Mode asks for it, store the clip and its first frame, finish."""
     client, row = run.client, run.row
-    video_path, poster_path = _video_files(row)
+    video_path, poster_path = _files_of(row)
     result = {"video_path": video_path, "poster_path": poster_path}
     if _stamps_logo(row):
         if run.logo is None:
@@ -945,10 +947,12 @@ def _store_video(run: VideoRun, video: bytes) -> None:
     _remove_unused_files(client, row)
 
 
-def _video_files(row: dict) -> tuple[str, str]:
-    """Where a video's clip and first frame go in Storage."""
-    folder = f"brands/{row['brand_id']}/generations/{row['id']}"
-    return f"{folder}.mp4", f"{folder}.jpg"
+def _files_of(row: dict) -> tuple[str, ...]:
+    """Where a Generation's files go in Storage: the image, or the clip and its first frame."""
+    name = f"brands/{row['brand_id']}/generations/{row['id']}"
+    if row["kind"] == GenerationKindEnum.video.value:
+        return f"{name}.mp4", f"{name}.jpg"
+    return (f"{name}.png",)
 
 
 def _remove_unused_files(client: Client, row: dict) -> None:
@@ -959,7 +963,7 @@ def _remove_unused_files(client: Client, row: dict) -> None:
     try:
         if _status_of(client, row) == _SUCCEEDED:
             return
-        client.storage.from_(settings.VIDEO_STORAGE_BUCKET).remove(list(_video_files(row)))
+        client.storage.from_(settings.VIDEO_STORAGE_BUCKET).remove(list(_files_of(row)))
     except Exception:
         logger.warning(
             "could not remove files of an unfinished video generation_id=%s",
@@ -1210,18 +1214,73 @@ async def delete_generation(
     the background, so the delete neither waits for Google nor fails with it.
     """
     row = await asyncio.to_thread(_delete_row_and_files, client, brand, generation_id)
-    if _is_at_google(row):
-        run_in_background(_cancel_deleted_video(client, row, omni))
+    await _stop_deleted_videos(client, [row], omni, run_in_background)
 
 
-async def _cancel_deleted_video(client: Client, row: dict, omni: GeminiOmni) -> None:
-    """Ask Google to stop making a video whose Generation is gone, best effort."""
-    try:
-        _, api_key = await asyncio.to_thread(_key_for, client, row)
-    except Exception:
-        logger.warning("no key to cancel a deleted video generation_id=%s", row["id"], exc_info=True)
+async def delete_all_generations(
+    client: Client,
+    brand: OwnedBrand,
+    *,
+    omni: GeminiOmni = _omni,
+    run_in_background: BackgroundRunner = run_in_background,
+) -> None:
+    """Delete every Generation of a Brand that is about to be deleted, and their files.
+
+    Files that can't be removed are logged and don't stop it. Google is asked to stop
+    the Brand's running videos, as `delete_generation` does.
+    """
+    rows = await asyncio.to_thread(_delete_rows_and_files, client, brand)
+    await _stop_deleted_videos(client, rows, omni, run_in_background)
+
+
+async def _stop_deleted_videos(
+    client: Client, rows: list[dict], omni: GeminiOmni, run_in_background: BackgroundRunner
+) -> None:
+    """Ask Google to stop the videos it is still making for deleted `rows` of one Brand.
+
+    Best effort. Google is asked in the background, but the key is read now: it is
+    deleted right after when the whole Brand goes.
+    """
+    running = [row for row in rows if _is_at_google(row)]
+    if not running:
         return
-    await _cancel(omni, api_key, row["provider_request_id"])
+    try:
+        _, api_key = await asyncio.to_thread(_key_for, client, running[0])
+    except Exception:
+        logger.warning(
+            "no key to cancel deleted videos brand_id=%s", running[0]["brand_id"], exc_info=True
+        )
+        return
+    for row in running:
+        run_in_background(_cancel(omni, api_key, row["provider_request_id"]))
+
+
+def _delete_rows_and_files(client: Client, brand: OwnedBrand) -> list[dict]:
+    """Delete the Brand's Generations and their files; returns the rows as they were."""
+    rows = client.table("generations").select("*").eq("brand_id", brand.id).execute().data or []
+    _remove_files(client, rows)
+    deleted = client.table("generations").delete().eq("brand_id", brand.id).execute().data or []
+    # Again, for a Generation that finished since `rows` were read.
+    _remove_files(client, deleted)
+    return deleted
+
+
+def _remove_files(client: Client, rows: list[dict]) -> None:
+    """Remove every file these Generations can have, best effort.
+
+    That includes the ones their rows don't name: work on a Generation stores its files
+    before it says so on the row.
+    """
+    paths_by_bucket: dict[str, set[str]] = {}
+    for row in rows:
+        bucket, named = stored_files(row)
+        paths_by_bucket.setdefault(bucket, set()).update(named, _files_of(row))
+    for bucket, paths in paths_by_bucket.items():
+        for some in batched(sorted(paths), _MOST_FILES_REMOVED_AT_ONCE):
+            try:
+                client.storage.from_(bucket).remove(list(some))
+            except Exception:
+                logger.exception("could not remove files of deleted generations paths=%s", some)
 
 
 def _delete_row_and_files(client: Client, brand: OwnedBrand, generation_id: UUID | str) -> dict:
@@ -1265,8 +1324,10 @@ def _delete_row_and_files(client: Client, brand: OwnedBrand, generation_id: UUID
         ) from exc
 
     logger.info("generation deleted brand_id=%s generation_id=%s", brand_id, generation_id)
-    # Google may have accepted a video since `row` was read.
-    return deleted[0] if deleted else row
+    # Google may have accepted it since `row` was read, or it may have finished.
+    row = deleted[0] if deleted else row
+    _remove_files(client, [row])
+    return row
 
 
 def encode_cursor(created_at: str, row_id: str) -> str:
