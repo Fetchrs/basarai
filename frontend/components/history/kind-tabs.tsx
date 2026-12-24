@@ -26,7 +26,7 @@ export function KindTabs({ kind, counts, hrefFor }: KindTabsProps) {
           className={cn(
             '-mb-px border-b-2 pb-2 no-underline',
             tab.kind === kind
-              ? 'border-brand font-medium text-brand'
+              ? 'border-brand font-medium text-foreground'
               : 'border-transparent text-muted-foreground hover:text-foreground',
           )}
         >
