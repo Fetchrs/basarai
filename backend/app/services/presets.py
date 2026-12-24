@@ -67,8 +67,8 @@ PRESET_TO_ASPECT_RATIO: dict[str, str] = {
 }
 
 MODEL_FOR_PROVIDER: dict[str, str] = {
-    "openai": "gpt-image-2",
-    "gemini": "gemini-3-pro-image-preview",
+    "openai": "gpt-image-2.6-sunburst",
+    "gemini": "gemini-3-pro-image",
 }
 
 # The model and its price change together: Google bills $12 per 1M video output
