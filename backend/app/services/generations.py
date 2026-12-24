@@ -106,6 +106,12 @@ _LOGO_MODE_LABELS = {
     LogoModeEnum.watermark: "Stamp the Logo on as a watermark",
     LogoModeEnum.both: "Describe the Logo in the prompt and stamp it on",
 }
+_HISTORY_FILTER_VALUES = {
+    "provider": {p.value for p in ProviderEnum},
+    "status": {s.value for s in GenerationStatusEnum},
+    "platform_preset": set(PLATFORM_PRESETS),
+    "kind": {k.value for k in GenerationKindEnum},
+}
 _LOGO_STAMP_MODES = (LogoModeEnum.watermark, LogoModeEnum.both)
 
 
@@ -563,20 +569,19 @@ def list_generations(
     *,
     provider: str | None = None,
     status: str | None = None,
+    platform_preset: str | None = None,
+    kind: str | None = None,
     cursor: str | None = None,
 ) -> GenerationPage:
-    """One page of the Brand's history, newest first, filterable by Provider and status."""
-    if provider is not None and provider not in {p.value for p in ProviderEnum}:
-        raise InvalidInputError(f"Invalid provider filter: {provider}")
-    if status is not None and status not in {s.value for s in GenerationStatusEnum}:
-        raise InvalidInputError(f"Invalid status filter: {status}")
+    """One page of the Brand's history, newest first, narrowed by the filters given."""
+    filters = _history_filters(
+        provider=provider, status=status, platform_preset=platform_preset, kind=kind
+    )
 
     fail_stuck_generations(client, brand)
     query = client.table("generations").select("*").eq("brand_id", brand.id)
-    if provider:
-        query = query.eq("provider", provider)
-    if status:
-        query = query.eq("status", status)
+    for column, value in filters.items():
+        query = query.eq(column, value)
     if cursor:
         cursor_created_at, cursor_id = decode_cursor(cursor)
         query = query.or_(
@@ -599,10 +604,43 @@ def list_generations(
     )
 
     logger.info(
-        "history list brand_id=%s provider=%s status=%s cursor=%s returned=%d has_next=%s",
-        brand.id, provider, status, bool(cursor), len(rows), has_next,
+        "history list brand_id=%s filters=%s cursor=%s returned=%d has_next=%s",
+        brand.id, filters, bool(cursor), len(rows), has_next,
     )
     return GenerationPage(rows=rows, next_cursor=next_cursor)
+
+
+def count_generations_by_kind(
+    client: Client,
+    brand: OwnedBrand,
+    *,
+    provider: str | None = None,
+    status: str | None = None,
+    platform_preset: str | None = None,
+) -> dict[str, int]:
+    """How many images and videos the Brand's history has under the same filters."""
+    filters = _history_filters(provider=provider, status=status, platform_preset=platform_preset)
+    counts = {}
+    for kind in GenerationKindEnum:
+        query = (
+            client.table("generations")
+            .select("id", count="exact", head=True)
+            .eq("brand_id", brand.id)
+            .eq("kind", kind.value)
+        )
+        for column, value in filters.items():
+            query = query.eq(column, value)
+        counts[kind.value] = query.execute().count or 0
+    return counts
+
+
+def _history_filters(**filters: str | None) -> dict[str, str]:
+    """The filters that were given, by column, once each is a value that exists."""
+    given = {column: value for column, value in filters.items() if value is not None}
+    for column, value in given.items():
+        if value not in _HISTORY_FILTER_VALUES[column]:
+            raise InvalidInputError(f"Invalid {column} filter: {value}")
+    return given
 
 
 def get_generation(client: Client, brand: OwnedBrand, generation_id: UUID | str) -> dict:
@@ -646,13 +684,16 @@ def image_url(image_path: str | None) -> str | None:
     return public_url(settings.STORAGE_BUCKET, image_path) if image_path else None
 
 
-def video_url(video_path: str | None) -> str | None:
-    """The public URL of a stored Generation video."""
-    return public_url(settings.VIDEO_STORAGE_BUCKET, video_path) if video_path else None
+def video_url(path: str | None) -> str | None:
+    """The public URL of a stored Generation video, or of its first frame."""
+    return public_url(settings.VIDEO_STORAGE_BUCKET, path) if path else None
 
 
 def with_media_urls(row: dict) -> dict:
-    """The row as adapters shape it: its stored file as `image_url` or `video_url`.
+    """The row as adapters shape it: its stored files as public URLs.
+
+    An image has an `image_url`; a video has a `video_url` and its first frame as
+    `poster_url`.
 
     The response models take the fields they need and drop the rest, the storage
     paths included.
@@ -661,6 +702,7 @@ def with_media_urls(row: dict) -> dict:
         **row,
         "image_url": image_url(row.get("image_path")),
         "video_url": video_url(row.get("video_path")),
+        "poster_url": video_url(row.get("poster_path")),
     }
 
 

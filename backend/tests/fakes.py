@@ -222,9 +222,13 @@ class _Query:
         self.orders = []
         self.limit_n = None
         self.single_mode = None
+        self.counted = False
+        self.head = False
 
-    def select(self, _columns="*"):
-        self.op = "select"
+    def select(self, _columns="*", count=None, head=False):
+        if count not in (None, "exact"):
+            raise NotImplementedError(count)
+        self.op, self.counted, self.head = "select", count == "exact", head
         return self
 
     def insert(self, payload):
@@ -294,7 +298,9 @@ class _Query:
             if len(rows) != 1:
                 raise APIError({"message": "JSON object requested, multiple (or no) rows returned", "code": "PGRST116"})
             return SimpleNamespace(data=rows[0])
-        return SimpleNamespace(data=rows)
+        # The count is of every matching row, whatever the limit.
+        count = len(self._matching()) if self.counted else None
+        return SimpleNamespace(data=[] if self.head else rows, count=count)
 
     def _select(self):
         rows = [dict(r) for r in self._matching()]

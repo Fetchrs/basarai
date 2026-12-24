@@ -1,4 +1,4 @@
-import type { ImagePreset, PlatformPreset, VideoPreset } from '@/types'
+import type { GenerationKind, ImagePreset, PlatformPreset, VideoPreset } from '@/types'
 
 export interface PresetInfo {
   width: number
@@ -52,7 +52,7 @@ export const VIDEO_PRESET_ROWS: { label: string; presets: VideoPreset[] }[] = [
   },
 ]
 
-/** The image presets, as the image form and the History filter group them. */
+/** The image presets, as the image form groups them. */
 export const PRESETS_BY_PLATFORM: Record<string, ImagePreset[]> = {
   Instagram: ['instagram_post', 'instagram_story', 'instagram_reel_cover'],
   Facebook:  ['facebook_post', 'facebook_cover', 'facebook_story'],
@@ -61,3 +61,31 @@ export const PRESETS_BY_PLATFORM: Record<string, ImagePreset[]> = {
   TikTok:    ['tiktok_video_cover'],
   YouTube:   ['youtube_thumbnail', 'youtube_banner'],
 }
+
+export interface PresetFilterGroup {
+  label: string
+  options: { value: PlatformPreset; label: string }[]
+}
+
+const videoPresets = VIDEO_PRESET_ROWS.flatMap((row) => row.presets)
+const presetLabels = (presets: PlatformPreset[]) => presets.map((id) => PLATFORM_PRESETS[id].label)
+const videoLabels = new Set(presetLabels(videoPresets))
+const imageLabels = new Set(presetLabels(Object.values(PRESETS_BY_PLATFORM).flat()))
+
+function filterOptions(presets: PlatformPreset[], kind: GenerationKind) {
+  return presets.map((value) => {
+    const { label } = PLATFORM_PRESETS[value]
+    // A closed list shows only the option, so a name both kinds use has to say which it is.
+    const shared = imageLabels.has(label) && videoLabels.has(label)
+    return { value, label: shared ? `${label} (${kind})` : label }
+  })
+}
+
+/** Every preset, as the History filter lists them. */
+export const PRESET_FILTER_GROUPS: PresetFilterGroup[] = [
+  ...Object.entries(PRESETS_BY_PLATFORM).map(([platform, presets]) => ({
+    label: `${platform} images`,
+    options: filterOptions(presets, 'image'),
+  })),
+  { label: 'Videos', options: filterOptions(videoPresets, 'video') },
+]

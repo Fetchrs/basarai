@@ -1,10 +1,16 @@
 'use client'
 
 import { Loader2 } from 'lucide-react'
-import type { GenerationHistoryItem } from '@/types'
+import type { GenerationHistoryItem, GenerationKind } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
 import { Button } from '@/components/ui/button'
-import { HistoryCard } from './history-card'
+import { HistoryTile } from './history-tile'
+
+const NOTHING_YET: Record<GenerationKind | 'everything', string> = {
+  everything: 'No Generations yet. Make your first image or video on Generate.',
+  image: 'No images yet. Make your first one on Generate.',
+  video: 'No videos yet. Make your first one on Generate.',
+}
 
 interface HistoryListProps {
   items: GenerationHistoryItem[]
@@ -14,9 +20,11 @@ interface HistoryListProps {
   hasNext: boolean
   onLoadMore: () => void
   brandId: string
-  search?: string
-  filtered?: boolean
-  onDelete: (id: string) => Promise<DeleteGenerationOutcome>
+  search: string
+  kind: GenerationKind | undefined
+  /** Whether a filter other than the kind is set. */
+  filtered: boolean
+  onDelete: (item: GenerationHistoryItem) => Promise<DeleteGenerationOutcome>
 }
 
 export function HistoryList({
@@ -28,7 +36,8 @@ export function HistoryList({
   onLoadMore,
   brandId,
   search,
-  filtered = false,
+  kind,
+  filtered,
   onDelete,
 }: HistoryListProps) {
   if (loading) {
@@ -64,9 +73,7 @@ export function HistoryList({
     return (
       <div className="flex flex-col items-center justify-center gap-6 py-20 text-center">
         <p className="text-muted-foreground">
-          {filtered
-            ? 'No history items match the selected filters.'
-            : 'No generation history yet. Create your first image on Generate.'}
+          {filtered ? 'No Generations match these filters.' : NOTHING_YET[kind ?? 'everything']}
         </p>
         {loadMore}
       </div>
@@ -75,9 +82,9 @@ export function HistoryList({
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(196px,1fr))] gap-[11px]">
+      <div className="flex flex-wrap items-start gap-2">
         {items.map((item) => (
-          <HistoryCard key={item.id} item={item} brandId={brandId} search={search} onDelete={onDelete} />
+          <HistoryTile key={item.id} item={item} brandId={brandId} search={search} onDelete={onDelete} />
         ))}
       </div>
       {loadMore}

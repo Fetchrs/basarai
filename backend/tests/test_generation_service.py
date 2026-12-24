@@ -138,6 +138,64 @@ def test_list_generations_filters_by_any_status(db, brand, status):
     assert [r["status"] for r in listed.rows] == [status]
 
 
+def _add_video(db, brand, **overrides):
+    return db.add_generation(
+        brand.id,
+        **{
+            "kind": "video",
+            "provider": "gemini",
+            "platform_preset": "instagram_reel",
+            "image_path": None,
+            "video_path": "clip.mp4",
+            "poster_path": "clip.jpg",
+            "length_seconds": 8,
+            "cost_estimate_usd": 0.56,
+            **overrides,
+        },
+    )
+
+
+def test_list_generations_filters_by_kind_and_preset(db, brand):
+    image = db.add_generation(brand.id, platform_preset="instagram_story")
+    reel = _add_video(db, brand)
+    story = _add_video(db, brand, platform_preset="instagram_story_video")
+
+    def listed(**filters):
+        return {r["id"] for r in generations.list_generations(db, brand, **filters).rows}
+
+    assert listed(kind="image") == {image["id"]}
+    assert listed(kind="video") == {reel["id"], story["id"]}
+    assert listed(platform_preset="instagram_story") == {image["id"]}
+    assert listed(kind="video", platform_preset="instagram_story_video") == {story["id"]}
+
+
+def test_counts_by_kind_cover_every_page_and_only_this_brand(db, brand):
+    for _ in range(generations.HISTORY_PAGE_SIZE + 1):
+        db.add_generation(brand.id)
+    _add_video(db, brand)
+    db.add_generation(db.add_brand(ALICE.id, "Other")["id"])
+
+    assert generations.count_generations_by_kind(db, brand) == {"image": 25, "video": 1}
+
+
+def test_counts_by_kind_follow_the_other_filters(db, brand):
+    db.add_generation(brand.id, provider="openai")
+    db.add_generation(brand.id, provider="gemini")
+    _add_video(db, brand)
+    _add_video(
+        db, brand, status="failed", video_path=None, poster_path=None, platform_preset="x_video"
+    )
+
+    def counts(**filters):
+        return generations.count_generations_by_kind(db, brand, **filters)
+
+    assert counts(provider="gemini") == {"image": 1, "video": 2}
+    assert counts(status="failed") == {"image": 0, "video": 1}
+    assert counts(platform_preset="instagram_reel") == {"image": 0, "video": 1}
+    with pytest.raises(InvalidInputError):
+        counts(status="exploded")
+
+
 def test_list_generations_pages_after_a_full_page(db, brand):
     for day in range(1, generations.HISTORY_PAGE_SIZE + 2):
         db.add_generation(brand.id, created_at=f"2026-01-{day:02d}T00:00:00+00:00")
@@ -150,7 +208,13 @@ def test_list_generations_pages_after_a_full_page(db, brand):
 
 @pytest.mark.parametrize(
     "filters",
-    [{"provider": "midjourney"}, {"status": "exploded"}, {"cursor": "not-a-cursor!!"}],
+    [
+        {"provider": "midjourney"},
+        {"status": "exploded"},
+        {"kind": "gif"},
+        {"platform_preset": "myspace_post"},
+        {"cursor": "not-a-cursor!!"},
+    ],
 )
 def test_list_generations_rejects_invalid_filters(db, brand, filters):
     with pytest.raises(InvalidInputError):

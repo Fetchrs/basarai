@@ -67,12 +67,14 @@ def _build_prompt_excerpt(prompt: str) -> str:
     return prompt[: PROMPT_EXCERPT_LENGTH - 1].rstrip() + "…"
 
 
-def _build_history_item(row: dict) -> GenerationHistoryItem:
+def _build_history_item(row: dict, brand_name: str) -> GenerationHistoryItem:
+    shown = generation_service.with_media_urls(row)
     failed = row.get("status") == GenerationStatusEnum.failed.value
     return GenerationHistoryItem.model_validate(
         {
-            **generation_service.with_media_urls(row),
+            **shown,
             "prompt_excerpt": _build_prompt_excerpt(row["prompt"]),
+            "download_filename": _derive_download_filename(shown, brand_name),
             "error_message": row.get("error_message") if failed else None,
         }
     )
@@ -122,15 +124,22 @@ async def list_generation_history(
     current_user: User = Depends(get_current_user),
     provider: str | None = Query(None),
     status: str | None = Query(None),
+    platform_preset: str | None = Query(None),
+    kind: str | None = Query(None),
     cursor: str | None = Query(None),
 ) -> GenerationHistoryPage:
     brand = _get_brand_or_404(brand_id, current_user)
+    client = get_service_client()
+    # The counts label the kind tabs, so they follow every filter but the kind.
+    filters = {"provider": provider, "status": status, "platform_preset": platform_preset}
     with domain_errors_as_http():
         page = generation_service.list_generations(
-            get_service_client(), brand, provider=provider, status=status, cursor=cursor
+            client, brand, **filters, kind=kind, cursor=cursor
         )
+        counts = generation_service.count_generations_by_kind(client, brand, **filters)
     return GenerationHistoryPage(
-        items=[_build_history_item(row) for row in page.rows],
+        items=[_build_history_item(row, brand.name) for row in page.rows],
+        counts=counts,
         next_cursor=page.next_cursor,
         page_size=HISTORY_PAGE_SIZE,
     )

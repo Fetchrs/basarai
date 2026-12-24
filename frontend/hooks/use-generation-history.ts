@@ -2,10 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiRequest } from '@/lib/api'
+import type { HistoryFilters } from '@/lib/history'
 import type { GenerationHistoryItem, GenerationHistoryPage } from '@/types'
 
 interface UseGenerationHistoryResult {
   items: GenerationHistoryItem[]
+  /** Null until the first page arrives. */
+  counts: GenerationHistoryPage['counts'] | null
   loading: boolean
   loadingMore: boolean
   error: string | null
@@ -13,16 +16,16 @@ interface UseGenerationHistoryResult {
   activeCursor: string | null
   loadMore: () => Promise<string | null>
   refetch: () => void
-  removeItem: (id: string) => void
+  removeItem: (item: GenerationHistoryItem) => void
 }
 
 export function useGenerationHistory(
   brandId: string,
-  provider?: string,
-  status?: string,
+  { provider, status, preset, kind }: HistoryFilters,
   initialCursor?: string,
 ): UseGenerationHistoryResult {
   const [items, setItems] = useState<GenerationHistoryItem[]>([])
+  const [counts, setCounts] = useState<GenerationHistoryPage['counts'] | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -35,13 +38,15 @@ export function useGenerationHistory(
       const params = new URLSearchParams()
       if (provider) params.set('provider', provider)
       if (status) params.set('status', status)
+      if (preset) params.set('platform_preset', preset)
+      if (kind) params.set('kind', kind)
       if (cursor) params.set('cursor', cursor)
 
       const qs = params.toString()
       const endpoint = `/brands/${brandId}/generations${qs ? `?${qs}` : ''}`
       return apiRequest<GenerationHistoryPage>(endpoint)
     },
-    [brandId, provider, status],
+    [brandId, provider, status, preset, kind],
   )
 
   const fetchPage = useCallback(
@@ -60,6 +65,7 @@ export function useGenerationHistory(
         if (fetchIdRef.current !== fetchId) return false
 
         setItems((prev) => (append ? [...prev, ...page.items] : page.items))
+        setCounts(page.counts)
         setNextCursor(page.next_cursor)
         if (append && cursor) setActiveCursor(cursor)
         return true
@@ -117,6 +123,7 @@ export function useGenerationHistory(
         }
 
         setItems(loadedItems)
+        setCounts(firstPage.counts)
         setNextCursor(next)
       } catch (err) {
         if (fetchIdRef.current !== fetchId) return
@@ -155,12 +162,14 @@ export function useGenerationHistory(
 
   // Optimistically drop a single item (e.g. after a delete) without refetching.
   // Avoids re-walking cursors — which loses already-loaded pages when boundaries shift.
-  const removeItem = useCallback((id: string) => {
+  const removeItem = useCallback(({ id, kind }: GenerationHistoryItem) => {
     setItems((prev) => prev.filter((item) => item.id !== id))
+    setCounts((prev) => prev && { ...prev, [kind]: prev[kind] - 1 })
   }, [])
 
   return {
     items,
+    counts,
     loading,
     loadingMore,
     error,
