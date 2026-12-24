@@ -68,14 +68,15 @@ def test_generations_of_another_users_brand_are_unreachable(db):
         brands.get_owned_brand(db, ALICE, bobs["id"])
 
 
-def test_generation_of_another_brand_reads_as_not_found(db, brand):
+@pytest.mark.asyncio
+async def test_generation_of_another_brand_reads_as_not_found(db, brand):
     other_brand = db.add_brand(BOB.id, "Bob Co")
     foreign = db.add_generation(other_brand["id"])
 
     with pytest.raises(GenerationNotFoundError):
         generations.get_generation(db, brand, foreign["id"])
     with pytest.raises(GenerationNotFoundError):
-        generations.delete_generation(db, brand, foreign["id"])
+        await generations.delete_generation(db, brand, foreign["id"])
     with pytest.raises(GenerationNotFoundError):
         generations.get_generation(db, brand, str(uuid4()))
 
@@ -160,32 +161,35 @@ def test_list_generations_rejects_invalid_filters(db, brand, filters):
 # Deleting
 
 
-def test_delete_generation_removes_row_and_stored_image(db, brand):
+@pytest.mark.asyncio
+async def test_delete_generation_removes_row_and_stored_image(db, brand):
     gen = db.add_generation(brand.id)
 
-    generations.delete_generation(db, brand, gen["id"])
+    await generations.delete_generation(db, brand, gen["id"])
 
     assert gen["image_path"] not in db.objects
     with pytest.raises(GenerationNotFoundError):
         generations.get_generation(db, brand, gen["id"])
 
 
-def test_delete_generation_tolerates_already_missing_image(db, brand):
+@pytest.mark.asyncio
+async def test_delete_generation_tolerates_already_missing_image(db, brand):
     gen = db.add_generation(brand.id)
     db.storage_error = FakeStorageError("Object not found", status=404, code="NotFound")
 
-    generations.delete_generation(db, brand, gen["id"])
+    await generations.delete_generation(db, brand, gen["id"])
 
     with pytest.raises(GenerationNotFoundError):
         generations.get_generation(db, brand, gen["id"])
 
 
-def test_delete_generation_keeps_row_when_storage_fails(db, brand):
+@pytest.mark.asyncio
+async def test_delete_generation_keeps_row_when_storage_fails(db, brand):
     gen = db.add_generation(brand.id)
     db.storage_error = FakeStorageError("Storage unavailable", status=500)
 
     with pytest.raises(StorageFailedError) as exc_info:
-        generations.delete_generation(db, brand, gen["id"])
+        await generations.delete_generation(db, brand, gen["id"])
 
     assert exc_info.value.code == "STORAGE_DELETE_FAILED"
     assert generations.get_generation(db, brand, gen["id"])["id"] == gen["id"]

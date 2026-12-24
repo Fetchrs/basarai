@@ -507,22 +507,107 @@ def test_a_video_google_accepted_is_never_interrupted_by_its_age(db, brand):
     assert _read_both_ways(db, brand, video) == [("processing", None)] * 2
 
 
+def _accept_after_the_next_read(db, monkeypatch) -> None:
+    """Google accepts the one video as int_1 right after it is next read."""
+    table = db.table
+
+    def next_read(name):
+        monkeypatch.setattr(db, "table", accept_first)
+        return table(name)
+
+    def accept_first(name):
+        monkeypatch.setattr(db, "table", table)
+        db.rows("generations")[0]["provider_request_id"] = "int_1"
+        return table(name)
+
+    monkeypatch.setattr(db, "table", next_read)
+
+
 def test_a_video_google_accepts_while_it_is_being_read_is_not_interrupted(
     db, brand, monkeypatch
 ):
     video = _unfinished(db, brand, created_at=ago(seconds=310), sent_at=ago(seconds=305))
-    read_table = db.table
-
-    def accepted_after_the_first_read(name):
-        query = read_table(name)
-        if name == "generations":
-            monkeypatch.setattr(db, "table", accept_then_read)
-        return query
-
-    def accept_then_read(name):
-        db.rows("generations")[0]["provider_request_id"] = "int_1"
-        return read_table(name)
-
-    monkeypatch.setattr(db, "table", accepted_after_the_first_read)
+    _accept_after_the_next_read(db, monkeypatch)
 
     assert generations.get_generation(db, brand, video["id"])["status"] == "processing"
+
+
+# Deleting a video while Google makes it
+
+
+async def _delete(db, brand, row, omni) -> None:
+    background = FakeBackground()
+    await generations.delete_generation(
+        db, brand, row["id"], omni=omni, run_in_background=background
+    )
+    assert db.rows("generations") == []
+    await background.run_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", ["works", "fails"])
+async def test_deleting_a_running_video_asks_google_to_stop_it(db, brand, clock, cancel):
+    omni = FakeOmni([RUNNING])
+    if cancel == "fails":
+        omni.cancel_error = UNREACHABLE
+    video = await _start_then_restart(db, brand, omni, clock)
+
+    await _delete(db, brand, video, omni)
+
+    assert omni.cancel_requests == ["int_1"]
+
+
+@pytest.mark.asyncio
+async def test_a_running_video_can_be_deleted_without_a_provider_key(db, brand, clock):
+    omni = FakeOmni([RUNNING])
+    video = await _start_then_restart(db, brand, omni, clock)
+    db.rows("provider_keys").clear()
+
+    await _delete(db, brand, video, omni)
+
+    assert omni.cancel_requests == []
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_finished_video_cancels_nothing(db, brand, clock):
+    omni = FakeOmni([DONE], clip=mp4())
+    video = await _run(db, brand, omni, clock)
+
+    await _delete(db, brand, video, omni)
+
+    assert omni.cancel_requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_video_deleted_before_google_accepts_it_is_cancelled_once_accepted(
+    db, brand, clock
+):
+    omni = FakeOmni([RUNNING])
+
+    async def delete_meanwhile():
+        [video] = db.rows("generations")
+        await _delete(db, brand, video, omni)
+        assert omni.cancel_requests == []
+
+    omni.on_create = delete_meanwhile
+    background = FakeBackground()
+    await _start(db, brand, omni, clock, background)
+
+    await background.run_all()
+
+    assert omni.cancel_requests == ["int_1"]
+    assert db.rows("generations") == []
+
+
+@pytest.mark.asyncio
+async def test_a_video_google_accepts_while_it_is_being_deleted_is_cancelled(
+    db, brand, clock, monkeypatch
+):
+    omni = FakeOmni([RUNNING])
+    video = await _start_then_restart(db, brand, omni, clock)
+    db.rows("generations")[0]["provider_request_id"] = None
+    _accept_after_the_next_read(db, monkeypatch)
+
+    await _delete(db, brand, video, omni)
+
+    assert omni.cancel_requests == ["int_1"]

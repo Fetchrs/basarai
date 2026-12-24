@@ -415,10 +415,14 @@ async def _make_video(
             logger.warning("generate skipped, no longer pending generation_id=%s", row["id"])
             return
         interaction_id = await _create_interaction(row, api_key, omni, clock)
-        [row] = await asyncio.to_thread(
+        accepted = await asyncio.to_thread(
             _update_processing, client, row["id"], {"provider_request_id": interaction_id}
         )
-        await _collect_video(client, brand, row, active_key, api_key, omni, clock)
+        if not accepted:
+            logger.warning("video deleted before Google accepted it generation_id=%s", row["id"])
+            await _cancel(omni, api_key, interaction_id)
+            return
+        await _collect_video(client, brand, accepted[0], active_key, api_key, omni, clock)
 
 
 async def _resume_video(client: Client, row: dict, omni: GeminiOmni, clock: Clock) -> None:
@@ -886,8 +890,36 @@ def fail_stuck_generations(client: Client, brand: OwnedBrand) -> None:
             _mark_stuck(client, row, now)
 
 
-def delete_generation(client: Client, brand: OwnedBrand, generation_id: UUID | str) -> None:
-    """Delete a Generation and its stored files."""
+async def delete_generation(
+    client: Client,
+    brand: OwnedBrand,
+    generation_id: UUID | str,
+    *,
+    omni: GeminiOmni = _omni,
+    run_in_background: BackgroundRunner = run_in_background,
+) -> None:
+    """Delete a Generation and its stored files.
+
+    Google is asked to stop a video it is still making. That is best effort and runs in
+    the background, so the delete neither waits for Google nor fails with it.
+    """
+    row = await asyncio.to_thread(_delete_row_and_files, client, brand, generation_id)
+    if _is_at_google(row):
+        run_in_background(_cancel_deleted_video(client, row, omni))
+
+
+async def _cancel_deleted_video(client: Client, row: dict, omni: GeminiOmni) -> None:
+    """Ask Google to stop making a video whose Generation is gone, best effort."""
+    try:
+        _, api_key = await asyncio.to_thread(_key_for, client, row)
+    except Exception:
+        logger.warning("no key to cancel a deleted video generation_id=%s", row["id"], exc_info=True)
+        return
+    await _cancel(omni, api_key, row["provider_request_id"])
+
+
+def _delete_row_and_files(client: Client, brand: OwnedBrand, generation_id: UUID | str) -> dict:
+    """Delete a Generation and its stored files; returns the row as it was."""
     row = _find_generation(client, brand, generation_id)
     brand_id = brand.id
 
@@ -909,9 +941,14 @@ def delete_generation(client: Client, brand: OwnedBrand, generation_id: UUID | s
     # reachable. If the DB delete then fails, a retry heals it: the storage
     # remove above tolerates an already-missing object.
     try:
-        client.table("generations").delete().eq("id", str(generation_id)).eq(
-            "brand_id", brand_id
-        ).execute()
+        deleted = (
+            client.table("generations")
+            .delete()
+            .eq("id", str(generation_id))
+            .eq("brand_id", brand_id)
+            .execute()
+            .data
+        )
     except Exception as exc:
         logger.error(
             "db delete failed after storage removal brand_id=%s generation_id=%s paths=%s error=%s",
@@ -922,6 +959,8 @@ def delete_generation(client: Client, brand: OwnedBrand, generation_id: UUID | s
         ) from exc
 
     logger.info("generation deleted brand_id=%s generation_id=%s", brand_id, generation_id)
+    # Google may have accepted a video since `row` was read.
+    return deleted[0] if deleted else row
 
 
 def encode_cursor(created_at: str, row_id: str) -> str:
@@ -969,6 +1008,15 @@ def _active_key(client: Client, brand_id: str, provider: str) -> dict:
     return result.data
 
 
+def _is_at_google(row: dict) -> bool:
+    """Whether the row is a video that Google accepted and Basar has not finished."""
+    return (
+        row["kind"] == GenerationKindEnum.video.value
+        and row["status"] == _PROCESSING
+        and row["provider_request_id"] is not None
+    )
+
+
 def _videos_at_google(client: Client) -> list[dict]:
     """The videos of every Brand that Google accepted and Basar has not finished."""
     rows = (
@@ -979,7 +1027,7 @@ def _videos_at_google(client: Client) -> list[dict]:
         .execute()
         .data
     )
-    return [row for row in rows if row["provider_request_id"]]
+    return [row for row in rows if _is_at_google(row)]
 
 
 def _brand_of(client: Client, row: dict) -> OwnedBrand:

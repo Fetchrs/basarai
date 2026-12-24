@@ -218,7 +218,7 @@ async def test_a_video_deleted_while_running_leaves_no_files(db, brand, key):
 async def test_deleting_a_video_removes_its_clip_and_first_frame(db, brand, key):
     row = await _run(db, brand, FakeOmni([DONE], clip=mp4()))
 
-    generations.delete_generation(db, brand, row["id"])
+    await generations.delete_generation(db, brand, row["id"])
 
     assert db.rows("generations") == []
     assert db.videos == {}

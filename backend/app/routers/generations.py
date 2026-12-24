@@ -156,4 +156,4 @@ async def delete_generation(
 ) -> None:
     brand = _get_brand_or_404(brand_id, current_user)
     with domain_errors_as_http():
-        generation_service.delete_generation(get_service_client(), brand, generation_id)
+        await generation_service.delete_generation(get_service_client(), brand, generation_id)
