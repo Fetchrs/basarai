@@ -22,6 +22,19 @@ def _make_admin_stats_row(**overrides):
         "generations_last_30d": 34,
         "brand_kits_complete": 15,
         "active_provider_keys": 8,
+        "generations_image": 28,
+        "generations_video": 12,
+        "videos_succeeded_by_length_last_30d": [
+            {"length_seconds": 4, "count": 3},
+            {"length_seconds": 12, "count": 2},
+        ],
+        "failures_last_30d": [
+            {"error_code": "RATE_LIMITED", "images": 3, "videos": 1},
+            {"error_code": "MODEL_RETIRED", "images": 0, "videos": 2},
+        ],
+        "video_seconds_median_last_30d": 48.5,
+        "video_seconds_p90_last_30d": 131.2,
+        "gemini_keys_without_video_access": 2,
     }
     base.update(overrides)
     return base
@@ -57,6 +70,54 @@ def test_admin_stats_response_maps_flat_view_row_to_nested_breakdowns():
     )
 
 
+def test_admin_stats_response_counts_images_and_videos_apart():
+    stats = _to_stats_response(_make_admin_stats_row())
+
+    assert stats.generations_by_kind.image == 28
+    assert stats.generations_by_kind.video == 12
+    assert stats.gemini_keys_without_video_access == 2
+
+
+def test_video_spend_adds_up_the_cost_estimates_users_saw():
+    stats = _to_stats_response(_make_admin_stats_row())
+
+    # Three 4 s videos at $0.28 and two 12 s videos at $0.83.
+    assert stats.video_spend_last_30d_usd == 2.50
+
+
+def test_admin_stats_response_lists_failures_by_code_and_kind():
+    stats = _to_stats_response(_make_admin_stats_row())
+
+    assert [failure.model_dump() for failure in stats.failures_last_30d] == [
+        {"error_code": "RATE_LIMITED", "images": 3, "videos": 1},
+        {"error_code": "MODEL_RETIRED", "images": 0, "videos": 2},
+    ]
+
+
+def test_admin_stats_response_says_how_long_videos_take():
+    stats = _to_stats_response(_make_admin_stats_row())
+
+    assert stats.video_seconds_last_30d is not None
+    assert stats.video_seconds_last_30d.median == 48.5
+    assert stats.video_seconds_last_30d.p90 == 131.2
+
+
+def test_admin_stats_response_without_videos_has_no_times_spend_or_failures():
+    stats = _to_stats_response(
+        _make_admin_stats_row(
+            generations_video=0,
+            videos_succeeded_by_length_last_30d=[],
+            failures_last_30d=[],
+            video_seconds_median_last_30d=None,
+            video_seconds_p90_last_30d=None,
+        )
+    )
+
+    assert stats.video_seconds_last_30d is None
+    assert stats.video_spend_last_30d_usd == 0
+    assert stats.failures_last_30d == []
+
+
 def _make_admin_brand_item(**overrides):
     base = {
         "id": "00000000-0000-0000-0000-000000000001",
@@ -65,11 +126,16 @@ def _make_admin_brand_item(**overrides):
         "owner_full_name": "Ada Lovelace",
         "kit_status": "complete",
         "generation_count": 4,
+        "video_count": 1,
         "has_active_key": True,
         "created_at": datetime(2026, 6, 19, 12, 30, tzinfo=UTC),
     }
     base.update(overrides)
     return AdminBrandListItem(**base)
+
+
+def test_admin_brand_item_counts_its_videos():
+    assert _make_admin_brand_item(generation_count=4, video_count=1).video_count == 1
 
 
 def test_admin_brands_page_shape():
