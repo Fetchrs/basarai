@@ -91,11 +91,8 @@ PROMPT_MIN_LENGTH = 3
 PROMPT_MAX_LENGTH = 4000
 
 
-class GenerateRequest(BaseModel):
+class _PromptedRequest(BaseModel):
     prompt: str = Field(..., min_length=PROMPT_MIN_LENGTH, max_length=PROMPT_MAX_LENGTH)
-    provider: ProviderEnum
-    platform_preset: ImagePresetEnum
-    logo_mode: LogoModeEnum = LogoModeEnum.none
 
     @field_validator("prompt")
     @classmethod
@@ -112,6 +109,19 @@ class GenerateRequest(BaseModel):
         return v
 
 
+class GenerateRequest(_PromptedRequest):
+    provider: ProviderEnum
+    platform_preset: ImagePresetEnum
+    logo_mode: LogoModeEnum = LogoModeEnum.none
+
+
+class GenerateVideoRequest(_PromptedRequest):
+    """A video is always made by Gemini, without the Logo."""
+
+    platform_preset: VideoPresetEnum
+    length_seconds: Literal[4, 8, 12] = 8
+
+
 class GenerationResponse(BaseModel):
     id: str
     kind: GenerationKindEnum
@@ -125,6 +135,7 @@ class GenerationResponse(BaseModel):
     status: GenerationStatusEnum
     image_url: str | None
     video_url: str | None
+    length_seconds: int | None
     cost_estimate_usd: float | None
     download_filename: str | None
     error_code: str | None
@@ -146,6 +157,7 @@ class GenerationHistoryItem(BaseModel):
     status: GenerationStatusEnum
     image_url: str | None
     video_url: str | None
+    length_seconds: int | None
     cost_estimate_usd: float | None
     error_message: str | None
     created_at: datetime
@@ -172,6 +184,7 @@ class GenerationDetailResponse(BaseModel):
     provider_request_id: str | None
     image_url: str | None
     video_url: str | None
+    length_seconds: int | None
     cost_estimate_usd: float | None
     download_filename: str | None
     error_code: str | None

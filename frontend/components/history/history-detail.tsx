@@ -6,7 +6,7 @@ import { ArrowLeft } from 'lucide-react'
 import { PLATFORM_PRESETS } from '@/lib/presets'
 import type { GenerationDetail } from '@/types'
 import type { DeleteGenerationOutcome } from '@/hooks/use-delete-generation'
-import { HistoryDownloadButton } from './history-download-button'
+import { DownloadButton } from '@/components/generation/download-button'
 import { DeleteGenerationDialog } from './delete-generation-dialog'
 import { isGenerationFinal, STATUS_BADGE_VARIANT } from '@/lib/generation-poll'
 import { Badge } from '@/components/ui/badge'
@@ -29,7 +29,7 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [imageUnavailable, setImageUnavailable] = useState(false)
   const showImage = Boolean(detail.image_url) && !imageUnavailable
-  const shouldShowUnavailable = detail.status === 'succeeded' && !showImage
+  const shouldShowUnavailable = detail.status === 'succeeded' && !showImage && !detail.video_url
 
   useEffect(() => {
     setImageUnavailable(false)
@@ -67,6 +67,16 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
             onError={() => setImageUnavailable(true)}
           />
         </div>
+      )}
+
+      {detail.video_url && (
+        <video
+          src={detail.video_url}
+          aria-label={detail.prompt}
+          className="mx-auto max-h-[70vh] max-w-full rounded-xl border border-[rgba(15,23,42,.10)] shadow-art"
+          controls
+          playsInline
+        />
       )}
 
       {!isGenerationFinal(detail.status) && (
@@ -114,9 +124,10 @@ export function HistoryDetail({ detail, brandId, backSearch, onDelete, onDeleted
       </div>
 
       <div className="flex items-start gap-3">
-        <HistoryDownloadButton
-          imageUrl={detail.image_url}
+        <DownloadButton
+          fileUrl={detail.video_url ?? detail.image_url}
           downloadFilename={detail.download_filename}
+          label={detail.kind === 'video' ? 'Download MP4' : 'Download'}
           disabled={imageUnavailable}
         />
         <Button

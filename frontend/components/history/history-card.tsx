@@ -58,6 +58,15 @@ export function HistoryCard({ item, brandId, search, onDelete }: HistoryCardProp
                 className="h-full w-full object-cover"
                 onError={() => setImageUnavailable(true)}
               />
+            ) : item.video_url ? (
+              <video
+                src={item.video_url}
+                aria-label={item.prompt_excerpt}
+                className="h-full w-full object-cover"
+                preload="metadata"
+                muted
+                playsInline
+              />
             ) : inProgress ? (
               <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-center">
                 <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />

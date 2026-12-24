@@ -12,6 +12,12 @@ ERROR_USER_MESSAGES: dict[str, str] = {
 }
 
 
+def is_content_refusal(provider_text: str) -> bool:
+    """Whether a Provider's error text says it refused the prompt for what it asks."""
+    text = provider_text.lower()
+    return "policy" in text or "safety" in text or "blocked" in text
+
+
 def classify_provider_error(exc: Exception) -> tuple[str, str]:
     if isinstance(exc, httpx.TimeoutException):
         return ("TIMEOUT", ERROR_USER_MESSAGES["TIMEOUT"])
@@ -35,8 +41,7 @@ def classify_provider_error(exc: Exception) -> tuple[str, str]:
         if status == 429:
             return ("RATE_LIMITED", ERROR_USER_MESSAGES["RATE_LIMITED"])
         if status in (400, 422):
-            body = exc.response.text.lower() if exc.response is not None else ""
-            if "policy" in body or "safety" in body or "blocked" in body:
+            if is_content_refusal(exc.response.text):
                 return ("CONTENT_POLICY", ERROR_USER_MESSAGES["CONTENT_POLICY"])
             return ("PROVIDER_CLIENT_ERROR", ERROR_USER_MESSAGES["PROVIDER_CLIENT_ERROR"])
         if 400 <= status < 500:

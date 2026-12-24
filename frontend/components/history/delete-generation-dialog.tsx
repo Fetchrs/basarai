@@ -31,7 +31,7 @@ export function DeleteGenerationDialog({
         <DialogHeader>
           <DialogTitle>Delete Generation</DialogTitle>
           <DialogDescription>
-            This will permanently delete this generation and its stored image. This action cannot be undone.
+            This will permanently delete this generation and its stored image or video. This action cannot be undone.
           </DialogDescription>
         </DialogHeader>
         {error && (

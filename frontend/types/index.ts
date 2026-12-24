@@ -107,7 +107,7 @@ export type GenerationStatus = 'pending' | 'processing' | 'succeeded' | 'failed'
 
 export type GenerationKind = 'image' | 'video'
 
-export type PlatformPreset =
+export type ImagePreset =
   | 'instagram_post'
   | 'instagram_story'
   | 'instagram_reel_cover'
@@ -122,11 +122,32 @@ export type PlatformPreset =
   | 'youtube_thumbnail'
   | 'youtube_banner'
 
+export type VideoPreset =
+  | 'instagram_reel'
+  | 'instagram_story_video'
+  | 'tiktok_video'
+  | 'youtube_short'
+  | 'facebook_story_video'
+  | 'youtube_video'
+  | 'facebook_video'
+  | 'linkedin_video'
+  | 'x_video'
+
+export type PlatformPreset = ImagePreset | VideoPreset
+
+export type VideoLength = 4 | 8 | 12
+
 export interface GenerateRequest {
   prompt: string
   provider: Provider
-  platform_preset: PlatformPreset
+  platform_preset: ImagePreset
   logo_mode: LogoMode
+}
+
+export interface GenerateVideoRequest {
+  prompt: string
+  platform_preset: VideoPreset
+  length_seconds: VideoLength
 }
 
 export interface GenerationResponse {
@@ -142,6 +163,7 @@ export interface GenerationResponse {
   status: GenerationStatus
   image_url: string | null
   video_url: string | null
+  length_seconds: number | null
   cost_estimate_usd: number | null
   download_filename: string | null
   error_code: string | null
@@ -163,6 +185,7 @@ export interface GenerationHistoryItem {
   status: GenerationStatus
   image_url: string | null
   video_url: string | null
+  length_seconds: number | null
   cost_estimate_usd: number | null
   error_message: string | null
   created_at: string

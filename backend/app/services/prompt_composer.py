@@ -113,6 +113,11 @@ def build_platform_context(
     )
 
 
+def compose_video_prompt(user_prompt: str) -> str:
+    """The User's words, plus the one thing every clip needs: no cuts."""
+    return f"{user_prompt}\n\nFilm this as one continuous shot, with no cuts."
+
+
 def compose_full_prompt(
     *,
     user_prompt: str,

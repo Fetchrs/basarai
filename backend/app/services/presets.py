@@ -104,4 +104,6 @@ def build_download_filename(
     brand_name: str, preset_identifier: str, completed_at: datetime
 ) -> str:
     ts = completed_at.astimezone(UTC).strftime("%Y%m%d-%H%M%S")
-    return f"{sanitize_brand_name(brand_name)}-{preset_identifier}-{ts}.png"
+    is_video = PLATFORM_PRESETS[preset_identifier].kind is GenerationKindEnum.video
+    extension = "mp4" if is_video else "png"
+    return f"{sanitize_brand_name(brand_name)}-{preset_identifier}-{ts}.{extension}"

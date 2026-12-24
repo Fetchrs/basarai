@@ -1,8 +1,14 @@
 import type { BadgeProps } from '@/components/ui/badge'
-import type { GenerationStatus } from '@/types'
+import type { GenerationKind, GenerationStatus } from '@/types'
 
 export const GENERATION_POLL_INTERVAL_MS = 2000
+const VIDEO_POLL_INTERVAL_MS = 5000
 const MAX_FAILED_READS_IN_A_ROW = 3
+
+/** Videos take from under a minute to a few, so they are read less often. */
+export function pollIntervalMs(kind: GenerationKind): number {
+  return kind === 'video' ? VIDEO_POLL_INTERVAL_MS : GENERATION_POLL_INTERVAL_MS
+}
 
 export function isGenerationFinal(status: GenerationStatus): boolean {
   return status === 'succeeded' || status === 'failed'

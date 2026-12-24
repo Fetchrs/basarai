@@ -7,6 +7,7 @@ from app.core.auth import User, get_current_user
 from app.core.supabase import get_service_client
 from app.models.generation import (
     GenerateRequest,
+    GenerateVideoRequest,
     GenerationDetailResponse,
     GenerationHistoryItem,
     GenerationHistoryPage,
@@ -34,15 +35,15 @@ def _decode_cursor(cursor: str) -> tuple[str, str]:
         return generation_service.decode_cursor(cursor)
 
 
-def _derive_download_filename(image_url: str | None, row: dict, brand_name: str) -> str | None:
-    if not image_url or not row.get("completed_at"):
+def _derive_download_filename(shown: dict, brand_name: str) -> str | None:
+    if not (shown["image_url"] or shown["video_url"]) or not shown.get("completed_at"):
         return None
-    completed_at = row["completed_at"]
+    completed_at = shown["completed_at"]
     if isinstance(completed_at, str):
         completed_at = datetime.fromisoformat(completed_at)
     return build_download_filename(
         brand_name=brand_name,
-        preset_identifier=row["platform_preset"],
+        preset_identifier=shown["platform_preset"],
         completed_at=completed_at,
     )
 
@@ -50,7 +51,7 @@ def _derive_download_filename(image_url: str | None, row: dict, brand_name: str)
 def _build_response(row: dict, brand_name: str) -> GenerationResponse:
     shown = generation_service.with_media_urls(row)
     return GenerationResponse.model_validate(
-        {**shown, "download_filename": _derive_download_filename(shown["image_url"], row, brand_name)}
+        {**shown, "download_filename": _derive_download_filename(shown, brand_name)}
     )
 
 
@@ -80,7 +81,7 @@ def _build_history_item(row: dict) -> GenerationHistoryItem:
 def _build_detail_response(row: dict, brand_name: str) -> GenerationDetailResponse:
     shown = generation_service.with_media_urls(row)
     return GenerationDetailResponse.model_validate(
-        {**shown, "download_filename": _derive_download_filename(shown["image_url"], row, brand_name)}
+        {**shown, "download_filename": _derive_download_filename(shown, brand_name)}
     )
 
 
@@ -100,6 +101,18 @@ async def generate_image(
     brand = _get_brand_or_404(brand_id, current_user)
     with domain_errors_as_http():
         row = await generation_service.start_generation(get_service_client(), brand, body)
+    return _build_response(row, brand.name)
+
+
+@router.post("/generate-video", response_model=GenerationResponse)
+async def generate_video(
+    brand_id: UUID,
+    body: GenerateVideoRequest,
+    current_user: User = Depends(get_current_user),
+) -> GenerationResponse:
+    brand = _get_brand_or_404(brand_id, current_user)
+    with domain_errors_as_http():
+        row = await generation_service.start_video_generation(get_service_client(), brand, body)
     return _build_response(row, brand.name)
 
 

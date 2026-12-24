@@ -1,7 +1,7 @@
 """Generations: start one, read and page through history, delete one.
 
 Starting a Generation stores it as `pending` and returns; a background task makes
-the image and moves the row through `processing` to `succeeded` or `failed`.
+the image or video and moves the row through `processing` to `succeeded` or `failed`.
 
 Each function takes the OwnedBrand from `brands.get_owned_brand`; a Generation
 that belongs to another Brand reads as GenerationNotFoundError. Rows are returned as
@@ -13,7 +13,8 @@ import base64
 import json
 import logging
 from binascii import Error as BinasciiError
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -29,6 +30,8 @@ from app.core.vault import read_secret
 from app.models.generation import (
     Choice,
     GenerateRequest,
+    GenerateVideoRequest,
+    GenerationKindEnum,
     GenerationOptions,
     GenerationStatusEnum,
     LogoModeEnum,
@@ -38,7 +41,7 @@ from app.models.generation import (
 )
 from app.services import brand_kits, brands
 from app.services.brands import OwnedBrand
-from app.services.error_mapping import classify_provider_error
+from app.services.error_mapping import ERROR_USER_MESSAGES, classify_provider_error
 from app.services.errors import (
     BrandNotFoundError,
     GenerationLimitReachedError,
@@ -49,17 +52,23 @@ from app.services.errors import (
     StorageFailedError,
     parse_input,
 )
-from app.services.postprocess import resize_to_preset
+from app.services.postprocess import first_frame_jpeg, resize_to_preset
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
     PLATFORM_PRESETS,
     PRESET_TO_ASPECT_RATIO,
     VIDEO_LENGTHS_SECONDS,
+    VIDEO_MODEL,
     video_cost_estimate_usd,
 )
-from app.services.prompt_composer import build_platform_context, compose_full_prompt
+from app.services.prompt_composer import (
+    build_platform_context,
+    compose_full_prompt,
+    compose_video_prompt,
+)
 from app.services.providers.base import ProviderError, ProviderResult
 from app.services.providers.gemini_image import gemini_generate
+from app.services.providers.gemini_omni import GeminiOmni
 from app.services.providers.openai_image import openai_generate
 from app.services.watermark import apply_watermark
 
@@ -75,6 +84,11 @@ PROVIDER_TIMEOUT_SECONDS = 120.0
 # Background work dies with the process. A Generation still in progress this long
 # after it was created has no work left behind it, so it reads as failed.
 STUCK_AFTER = timedelta(seconds=PROVIDER_TIMEOUT_SECONDS + 120)
+# How long Google has to make a video: short of STUCK_AFTER by enough to store the clip.
+VIDEO_TIMEOUT_SECONDS = 210.0
+VIDEO_POLL_SECONDS = 5.0
+# A poll that fails this way says nothing about the video, which Google is still making.
+_POLL_AGAIN_CODES = {"NETWORK", "TIMEOUT", "RATE_LIMITED", "PROVIDER_SERVER_ERROR"}
 STUCK_ERROR_CODE = "INTERRUPTED"
 STUCK_ERROR_MESSAGE = "This Generation stopped before it finished. Please try again."
 # How many Generations one User may have in progress at once, across all their Brands.
@@ -98,6 +112,8 @@ class GenerationPage:
 
 ProviderCall = Callable[..., Awaitable[ProviderResult]]
 BackgroundRunner = Callable[[Coroutine[Any, Any, None]], None]
+
+_omni = GeminiOmni()
 
 # Strong references, so running Generations are not garbage-collected mid-flight.
 _background_tasks: set[asyncio.Task] = set()
@@ -188,7 +204,16 @@ async def start_generation(
         raise LogoRequiredError()
     active_key = await asyncio.to_thread(_active_key, client, brand.id, body.provider.value)
 
-    row = await asyncio.to_thread(_insert_pending, client, brand.id, body)
+    row = await asyncio.to_thread(
+        _insert_pending,
+        client,
+        brand.id,
+        prompt=body.prompt,
+        provider=body.provider,
+        model=MODEL_FOR_PROVIDER[body.provider.value],
+        preset_id=body.platform_preset.value,
+        logo_mode=body.logo_mode,
+    )
     logger.info(
         "generate start generation_id=%s brand_id=%s provider=%s preset=%s logo_mode=%s",
         row["id"], brand.id, body.provider.value,
@@ -198,13 +223,62 @@ async def start_generation(
     return row
 
 
-def _insert_pending(client: Client, brand_id: str, body: GenerateRequest) -> dict:
+async def start_video_generation(
+    client: Client,
+    brand: OwnedBrand,
+    request: GenerateVideoRequest | dict,
+    *,
+    omni: GeminiOmni = _omni,
+    run_in_background: BackgroundRunner = run_in_background,
+) -> dict:
+    """Store a pending video Generation, hand the work to the background, return the row.
+
+    The video counterpart of `start_generation`: the same problems raise before
+    anything is stored, and everything after that ends up on the row.
+    """
+    body = parse_input(GenerateVideoRequest, request)
+    provider = ProviderEnum.gemini
+    active_key = await asyncio.to_thread(_active_key, client, brand.id, provider.value)
+
+    row = await asyncio.to_thread(
+        _insert_pending,
+        client,
+        brand.id,
+        prompt=body.prompt,
+        provider=provider,
+        model=VIDEO_MODEL,
+        preset_id=body.platform_preset.value,
+        logo_mode=LogoModeEnum.none,
+        length_seconds=body.length_seconds,
+    )
+    logger.info(
+        "generate video start generation_id=%s brand_id=%s preset=%s length_seconds=%d",
+        row["id"], brand.id, body.platform_preset.value, body.length_seconds,
+    )
+    run_in_background(_make_video(client, brand, row, active_key, omni))
+    return row
+
+
+def _insert_pending(
+    client: Client,
+    brand_id: str,
+    *,
+    prompt: str,
+    provider: ProviderEnum,
+    model: str,
+    preset_id: str,
+    logo_mode: LogoModeEnum,
+    length_seconds: int | None = None,
+) -> dict:
     """Store a pending Generation unless the Brand's owner is at IN_PROGRESS_LIMIT.
+
+    The Platform Preset decides whether it is an image or a video; a video needs
+    its `length_seconds`, which sets its Cost Estimate.
 
     The database function counts and inserts under a per-owner lock, so parallel
     starts cannot slip past the limit. Stuck rows (see STUCK_AFTER) don't count.
     """
-    preset = PLATFORM_PRESETS[body.platform_preset.value]
+    preset = PLATFORM_PRESETS[preset_id]
     stuck_before = datetime.now(UTC) - STUCK_AFTER
     rows = (
         client.rpc(
@@ -212,13 +286,18 @@ def _insert_pending(client: Client, brand_id: str, body: GenerateRequest) -> dic
             {
                 "p_id": str(uuid4()),
                 "p_brand_id": brand_id,
-                "p_prompt": body.prompt,
-                "p_provider": body.provider.value,
-                "p_model": MODEL_FOR_PROVIDER[body.provider.value],
-                "p_platform_preset": body.platform_preset.value,
+                "p_kind": preset.kind.value,
+                "p_prompt": prompt,
+                "p_provider": provider.value,
+                "p_model": model,
+                "p_platform_preset": preset_id,
                 "p_width": preset.width,
                 "p_height": preset.height,
-                "p_logo_mode": body.logo_mode.value,
+                "p_logo_mode": logo_mode.value,
+                "p_length_seconds": length_seconds,
+                "p_cost_estimate_usd": (
+                    None if length_seconds is None else video_cost_estimate_usd(length_seconds)
+                ),
                 "p_limit": IN_PROGRESS_LIMIT,
                 "p_stuck_before": stuck_before.isoformat(),
             },
@@ -239,15 +318,70 @@ async def _make_image(
     Everything but the Provider call is blocking (database, Vault, storage, image
     processing), so it runs in a worker thread and the event loop stays free.
     """
-    generation_id = row["id"]
-    brand_id = brand.id
-    try:
+    async with _failures_marked(client, brand, row):
         request = await asyncio.to_thread(_claim, client, brand, row, active_key)
         if request is None:
-            logger.warning("generate skipped, no longer pending generation_id=%s", generation_id)
+            logger.warning("generate skipped, no longer pending generation_id=%s", row["id"])
             return
         result = await call_provider(ProviderEnum(row["provider"]), **request)
         await asyncio.to_thread(_store_image, client, brand, row, active_key, result)
+
+
+async def _make_video(
+    client: Client, brand: OwnedBrand, row: dict, active_key: dict, omni: GeminiOmni
+) -> None:
+    """Drive a pending video Generation to `succeeded` or `failed`. Never raises."""
+    async with _failures_marked(client, brand, row):
+        api_key = await asyncio.to_thread(_claim_video, client, row, active_key)
+        if api_key is None:
+            logger.warning("generate skipped, no longer pending generation_id=%s", row["id"])
+            return
+        try:
+            async with asyncio.timeout(VIDEO_TIMEOUT_SECONDS):
+                interaction_id = await omni.create(
+                    api_key=api_key,
+                    model=row["model"],
+                    prompt=compose_video_prompt(row["prompt"]),
+                    aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
+                    length_seconds=row["length_seconds"],
+                )
+                await asyncio.to_thread(
+                    _update_processing, client, row["id"], {"provider_request_id": interaction_id}
+                )
+                await _wait_until_completed(omni, api_key, interaction_id)
+                video = await omni.download(api_key=api_key, interaction_id=interaction_id)
+        except TimeoutError as exc:
+            raise ProviderError("TIMEOUT", ERROR_USER_MESSAGES["TIMEOUT"]) from exc
+        await asyncio.to_thread(_store_video, client, brand, row, active_key, video)
+
+
+async def _wait_until_completed(omni: GeminiOmni, api_key: str, interaction_id: str) -> None:
+    """Poll the interaction until its video is ready; raises ProviderError if it failed."""
+    while True:
+        await asyncio.sleep(VIDEO_POLL_SECONDS)
+        try:
+            interaction = await omni.get(api_key=api_key, interaction_id=interaction_id)
+        except ProviderError as exc:
+            if exc.code not in _POLL_AGAIN_CODES:
+                raise
+            logger.warning(
+                "video poll failed, trying again interaction_id=%s code=%s",
+                interaction_id, exc.code,
+            )
+            continue
+        if interaction.error is not None:
+            raise interaction.error
+        if interaction.status == "completed":
+            return
+
+
+@asynccontextmanager
+async def _failures_marked(client: Client, brand: OwnedBrand, row: dict) -> AsyncIterator[None]:
+    """Turn anything raised while making a Generation into a `failed` row. Never raises."""
+    generation_id = row["id"]
+    brand_id = brand.id
+    try:
+        yield
     except ProviderError as e:
         await asyncio.to_thread(_mark_failed, client, generation_id, e.code, e.user_message)
         logger.info(
@@ -265,6 +399,23 @@ async def _make_image(
             )
         except Exception:
             logger.exception("could not mark generation failed generation_id=%s", generation_id)
+
+
+def _claim_video(client: Client, row: dict, active_key: dict) -> str | None:
+    """Move the video to `processing`, about to be sent; returns the Gemini API key.
+
+    Returns None when the Generation is no longer pending, so it has no work left.
+    """
+    api_key = read_secret(active_key["vault_secret_id"], client)
+    claimed = (
+        client.table("generations")
+        .update({"status": _PROCESSING, "sent_at": datetime.now(UTC).isoformat()})
+        .eq("id", row["id"])
+        .eq("status", _PENDING)
+        .execute()
+        .data
+    )
+    return api_key if claimed else None
 
 
 def _claim(client: Client, brand: OwnedBrand, row: dict, active_key: dict) -> dict | None:
@@ -318,29 +469,64 @@ def _store_image(
     image_path = f"brands/{brand.id}/generations/{generation_id}.png"
     bucket.upload(image_path, image_bytes, {"content-type": "image/png", "upsert": "false"})
 
+    finished = _finish(
+        client,
+        brand,
+        row,
+        active_key,
+        {"image_path": image_path, "provider_request_id": result.request_id},
+    )
+    if not finished:
+        bucket.remove([image_path])
+
+
+def _store_video(
+    client: Client, brand: OwnedBrand, row: dict, active_key: dict, video: bytes
+) -> None:
+    """Store the clip and its first frame, finish the row."""
+    poster = first_frame_jpeg(video)
+    folder = f"brands/{brand.id}/generations/{row['id']}"
+    video_path, poster_path = f"{folder}.mp4", f"{folder}.jpg"
+    bucket = client.storage.from_(settings.VIDEO_STORAGE_BUCKET)
+    bucket.upload(poster_path, poster, {"content-type": "image/jpeg", "upsert": "false"})
+    bucket.upload(video_path, video, {"content-type": "video/mp4", "upsert": "false"})
+    if not _finish(
+        client, brand, row, active_key, {"video_path": video_path, "poster_path": poster_path}
+    ):
+        bucket.remove([video_path, poster_path])
+
+
+def _finish(
+    client: Client, brand: OwnedBrand, row: dict, active_key: dict, result: dict
+) -> bool:
+    """Move a processing Generation to `succeeded` with its `result` columns.
+
+    False when it was reported as failed (see STUCK_AFTER) or deleted while we
+    worked: the caller then removes the files it stored, so none is orphaned.
+    """
+    generation_id = row["id"]
     now_iso = datetime.now(UTC).isoformat()
-    finished = (
+    finished = _update_processing(
+        client, generation_id, {"status": _SUCCEEDED, "completed_at": now_iso, **result}
+    )
+    if not finished:
+        logger.warning("generate finished too late generation_id=%s", generation_id)
+        return False
+    _touch_key(client, active_key["id"], now_iso)
+    logger.info("generate success generation_id=%s brand_id=%s", generation_id, brand.id)
+    return True
+
+
+def _update_processing(client: Client, generation_id: str, changes: dict) -> list[dict]:
+    """Change the Generation if it is still processing; returns the rows it changed."""
+    return (
         client.table("generations")
-        .update(
-            {
-                "status": _SUCCEEDED,
-                "image_path": image_path,
-                "provider_request_id": result.request_id,
-                "completed_at": now_iso,
-            }
-        )
+        .update(changes)
         .eq("id", generation_id)
         .eq("status", _PROCESSING)
         .execute()
         .data
     )
-    if not finished:
-        # Reported as failed while we worked (see STUCK_AFTER); keep no orphan image.
-        logger.warning("generate finished too late generation_id=%s", generation_id)
-        bucket.remove([image_path])
-        return
-    _touch_key(client, active_key["id"], now_iso)
-    logger.info("generate success generation_id=%s brand_id=%s", generation_id, brand.id)
 
 
 def list_generations(
@@ -429,17 +615,34 @@ def owned_brand_of_generation(
 
 def image_url(image_path: str | None) -> str | None:
     """The public URL of a stored Generation image."""
-    return public_url(image_path) if image_path else None
+    return public_url(settings.STORAGE_BUCKET, image_path) if image_path else None
+
+
+def video_url(video_path: str | None) -> str | None:
+    """The public URL of a stored Generation video."""
+    return public_url(settings.VIDEO_STORAGE_BUCKET, video_path) if video_path else None
 
 
 def with_media_urls(row: dict) -> dict:
-    """The row as adapters shape it: its stored image as `image_url`.
+    """The row as adapters shape it: its stored file as `image_url` or `video_url`.
 
-    `video_url` is always null until videos can be made and have a bucket to be
-    served from. The response models take the fields they need and drop the
-    rest, the storage paths included.
+    The response models take the fields they need and drop the rest, the storage
+    paths included.
     """
-    return {**row, "image_url": image_url(row.get("image_path")), "video_url": None}
+    return {
+        **row,
+        "image_url": image_url(row.get("image_path")),
+        "video_url": video_url(row.get("video_path")),
+    }
+
+
+def stored_files(row: dict) -> tuple[str, list[str]]:
+    """The bucket and paths of the files a Generation has in Storage."""
+    if row["kind"] == GenerationKindEnum.video.value:
+        bucket, paths = settings.VIDEO_STORAGE_BUCKET, (row["video_path"], row["poster_path"])
+    else:
+        bucket, paths = settings.STORAGE_BUCKET, (row["image_path"],)
+    return bucket, [path for path in paths if path]
 
 
 def read_image(client: Client, row: dict) -> bytes:
@@ -464,25 +667,25 @@ def fail_stuck_generations(client: Client, brand: OwnedBrand) -> None:
 
 
 def delete_generation(client: Client, brand: OwnedBrand, generation_id: UUID | str) -> None:
-    """Delete a Generation and its stored image."""
+    """Delete a Generation and its stored files."""
     row = _find_generation(client, brand, generation_id)
     brand_id = brand.id
 
-    image_path = row.get("image_path")
-    if image_path:
+    bucket, paths = stored_files(row)
+    if paths:
         try:
-            client.storage.from_(settings.STORAGE_BUCKET).remove([image_path])
+            client.storage.from_(bucket).remove(paths)
         except StorageException as exc:
             if not _is_already_missing_storage_error(exc):
                 logger.warning(
-                    "storage delete failed brand_id=%s generation_id=%s path=%s error=%s",
-                    brand_id, generation_id, image_path, exc,
+                    "storage delete failed brand_id=%s generation_id=%s paths=%s error=%s",
+                    brand_id, generation_id, paths, exc,
                 )
                 raise StorageFailedError(
-                    "STORAGE_DELETE_FAILED", "Failed to delete stored image. Please try again."
+                    "STORAGE_DELETE_FAILED", f"Failed to delete stored {row['kind']}. Please try again."
                 ) from exc
 
-    # Storage is removed first so a "deleted" image is never left publicly
+    # Storage is removed first so a "deleted" file is never left publicly
     # reachable. If the DB delete then fails, a retry heals it: the storage
     # remove above tolerates an already-missing object.
     try:
@@ -491,8 +694,8 @@ def delete_generation(client: Client, brand: OwnedBrand, generation_id: UUID | s
         ).execute()
     except Exception as exc:
         logger.error(
-            "db delete failed after storage removal brand_id=%s generation_id=%s path=%s error=%s",
-            brand_id, generation_id, image_path, exc,
+            "db delete failed after storage removal brand_id=%s generation_id=%s paths=%s error=%s",
+            brand_id, generation_id, paths, exc,
         )
         raise StorageFailedError(
             "DELETE_FAILED", "Failed to delete the generation. Please try again."

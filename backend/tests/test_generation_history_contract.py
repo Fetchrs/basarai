@@ -115,6 +115,8 @@ def _sample_row(**overrides):
         "status": "succeeded",
         "image_path": "brands/aaa/generations/00000000-0000-0000-0000-000000000001.png",
         "video_path": None,
+        "poster_path": None,
+        "length_seconds": None,
         "cost_estimate_usd": None,
         "error_code": None,
         "error_message": None,
@@ -140,6 +142,29 @@ def test_every_web_response_says_an_image_generation_is_an_image(build):
     assert response["kind"] == "image"
     assert response["video_url"] is None
     assert response["cost_estimate_usd"] is None
+
+
+def test_a_finished_video_has_its_url_length_cost_estimate_and_an_mp4_filename():
+    row = _sample_row(
+        kind="video",
+        provider="gemini",
+        model="gemini-omni-1.2-flash",
+        platform_preset="instagram_reel",
+        width=720,
+        height=1280,
+        image_path=None,
+        video_path="brands/aaa/generations/1.mp4",
+        poster_path="brands/aaa/generations/1.jpg",
+        length_seconds=8,
+        cost_estimate_usd=0.56,
+    )
+
+    detail = _build_detail_response(row, "Test Brand").model_dump(mode="json")
+
+    assert detail["video_url"].endswith("/brand-videos/brands/aaa/generations/1.mp4")
+    assert detail["image_url"] is None
+    assert (detail["length_seconds"], detail["cost_estimate_usd"]) == (8, 0.56)
+    assert detail["download_filename"] == "test-brand-instagram_reel-20260607-123015.mp4"
 
 
 def test_generation_options_list_preset_kinds_and_priced_video_lengths():
@@ -171,6 +196,19 @@ def test_web_generate_refuses_a_video_preset():
     response = TestClient(app).post(
         "/brands/10000000-0000-0000-0000-000000000001/generate",
         json={"prompt": "A cosy café", "provider": "openai", "platform_preset": "youtube_video"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_web_generate_video_refuses_an_image_preset():
+    app = create_app()
+    app.dependency_overrides[get_current_user] = lambda: User(id="user-1", email="")
+
+    response = TestClient(app).post(
+        "/brands/10000000-0000-0000-0000-000000000001/generate-video",
+        json={"prompt": "A cosy café", "platform_preset": "youtube_thumbnail"},
     )
 
     assert response.status_code == 400

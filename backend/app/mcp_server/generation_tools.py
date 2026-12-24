@@ -227,7 +227,7 @@ async def _generation_result(row: dict) -> types.CallToolResult:
 
 def _status_line(out: GenerationOut) -> str:
     if out.status is GenerationStatusEnum.succeeded:
-        return f"Generation {out.id} succeeded: {out.image_url}"
+        return f"Generation {out.id} succeeded: {out.video_url or out.image_url}"
     if out.status is GenerationStatusEnum.failed:
         return f"Generation {out.id} failed. {out.error_code}: {out.error_message}"
     return (

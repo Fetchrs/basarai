@@ -21,6 +21,7 @@ def _make_item(**overrides):
         "status": "succeeded",
         "image_url": "https://example.com/image.png",
         "video_url": None,
+        "length_seconds": None,
         "cost_estimate_usd": None,
         "error_message": None,
         "created_at": "2026-06-07T12:30:00Z",

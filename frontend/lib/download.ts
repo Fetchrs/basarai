@@ -1,6 +1,6 @@
-export async function downloadImageFile(imageUrl: string, filename: string): Promise<void> {
-  const response = await fetch(imageUrl)
-  if (!response.ok) throw new Error('Failed to fetch image')
+export async function downloadFile(fileUrl: string, filename: string): Promise<void> {
+  const response = await fetch(fileUrl)
+  if (!response.ok) throw new Error('Failed to fetch file')
   const blob = await response.blob()
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')

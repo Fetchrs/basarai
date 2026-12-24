@@ -26,7 +26,7 @@ FROM python:3.13-slim AS runtime
 RUN apt-get update && \
     apt-get install -y --no-install-recommends curl && \
     curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
-    apt-get install -y --no-install-recommends nodejs tini && \
+    apt-get install -y --no-install-recommends ffmpeg nodejs tini && \
     apt-get purge -y curl && apt-get autoremove -y && \
     rm -rf /var/lib/apt/lists/*
 

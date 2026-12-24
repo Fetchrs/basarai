@@ -7,13 +7,16 @@ import { cn } from '@/lib/utils'
 interface PromptInputProps {
   value: string
   onChange: (value: string) => void
+  placeholder?: string
   disabled?: boolean
 }
 
 const MIN = 3
 const MAX = 4000
 
-export function PromptInput({ value, onChange, disabled }: PromptInputProps) {
+export function PromptInput({
+  value, onChange, placeholder = 'Describe the image…', disabled,
+}: PromptInputProps) {
   const length = value.length
   const trimmed = value.trim().length
   const tooShort = trimmed > 0 && trimmed < MIN
@@ -27,7 +30,7 @@ export function PromptInput({ value, onChange, disabled }: PromptInputProps) {
           value={value}
           onChange={(e) => onChange(e.target.value)}
           disabled={disabled}
-          placeholder="Describe the image…"
+          placeholder={placeholder}
           className="min-h-[128px] pb-7 text-[15px] leading-[1.5]"
           maxLength={MAX + 200}
         />

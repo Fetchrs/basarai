@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     # Clerk Backend API key; verifies opaque (`oat_...`) Agent tokens. Required in the container.
     CLERK_SECRET_KEY: str = ""
     STORAGE_BUCKET: str = "brand-assets"
+    VIDEO_STORAGE_BUCKET: str = "brand-videos"
     ADMIN_EMAILS: str = ""
     # Public URL of the MCP endpoint. Agents' OAuth tokens must name it as their audience.
     MCP_RESOURCE_URL: str = "http://localhost:3001/mcp"
