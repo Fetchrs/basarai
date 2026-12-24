@@ -116,10 +116,11 @@ class GenerateRequest(_PromptedRequest):
 
 
 class GenerateVideoRequest(_PromptedRequest):
-    """A video is always made by Gemini, without the Logo."""
+    """A video is always made by Gemini."""
 
     platform_preset: VideoPresetEnum
     length_seconds: Literal[4, 8, 12] = 8
+    logo_mode: LogoModeEnum = LogoModeEnum.none
 
 
 class GenerationResponse(BaseModel):

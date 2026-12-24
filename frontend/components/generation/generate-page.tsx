@@ -35,7 +35,12 @@ export function GeneratePage({ brandId, brandName, brandHasLogo, startImage }: G
         <GeneratorForm brandId={brandId} brandName={brandName} brandHasLogo={brandHasLogo} />
       </div>
       <div hidden={kind !== 'video'}>
-        <VideoForm brandId={brandId} initialStartImage={startImage} shown={kind === 'video'} />
+        <VideoForm
+          brandId={brandId}
+          brandHasLogo={brandHasLogo}
+          initialStartImage={startImage}
+          shown={kind === 'video'}
+        />
       </div>
     </div>
   )

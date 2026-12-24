@@ -258,13 +258,18 @@ def test_logo_none_mode():
 
 
 def _video_prompt(
-    brand_context=None, aspect_ratio="9:16", user_prompt=USER_PROMPT, with_start_image=False
+    brand_context=None,
+    aspect_ratio="9:16",
+    user_prompt=USER_PROMPT,
+    with_logo=False,
+    with_start_image=False,
 ) -> str:
     return compose_video_prompt(
         user_prompt=user_prompt,
         brand_context=brand_context,
         aspect_ratio=aspect_ratio,
         with_start_image=with_start_image,
+        with_logo=with_logo,
     )
 
 
@@ -422,3 +427,31 @@ def test_a_start_image_replaces_the_brands_look_and_keeps_the_rest_of_its_kit():
     assert "Motion and sound, unless the request says otherwise: smooth, controlled" in result
     assert "Target audience: startup founders aged 25-40" in result
     assert "cheap, discount, budget" in result
+
+
+def test_a_video_prompt_with_the_logo_asks_to_show_it_right_before_the_request():
+    result = _video_prompt(SAMPLE_BRAND, with_logo=True)
+
+    assert result.index("=== COMPOSITION ===") < result.index("=== LOGO ===")
+    assert result.endswith(
+        "=== LOGO ===\n"
+        "The extra image is the brand's logo. Show it clearly at least once, for example "
+        "on a sign, a package or the final frame, without changing its shape or colors."
+        f"\n\n=== VIDEO REQUEST ===\n{USER_PROMPT}"
+    )
+
+
+def test_a_video_prompt_without_the_logo_never_mentions_one():
+    assert "logo" not in _video_prompt(SAMPLE_BRAND).lower()
+
+
+def test_with_both_images_the_prompt_says_the_logo_is_not_a_frame():
+    # Google reads two images as a first and a last frame unless the prompt says otherwise.
+    result = _video_prompt(SAMPLE_BRAND, with_logo=True, with_start_image=True)
+
+    logo_section = result.split("=== LOGO ===\n")[1].split("\n\n===")[0]
+    assert logo_section == (
+        "The first image is the first frame. The second image is only a reference for the "
+        "brand's logo, not a frame. Show it clearly at least once, for example "
+        "on a sign, a package or the final frame, without changing its shape or colors."
+    )

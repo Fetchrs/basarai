@@ -212,12 +212,14 @@ def compose_video_prompt(
     user_prompt: str,
     brand_context: BrandContext | None,
     aspect_ratio: str,
+    with_logo: bool = False,
     with_start_image: bool = False,
 ) -> str:
     """The prompt for one video: the image prompt's layers, written for motion and sound.
 
-    `with_start_image` is for a video whose request also carries its first frame. That
-    image already has a look, so the prompt leaves out the Brand's style and colors.
+    `with_logo` is for a video whose request also carries the Logo as an image, and
+    `with_start_image` for one that carries its first frame, always ahead of the Logo.
+    That frame already has a look, so the prompt leaves out the Brand's style and colors.
     """
     sections: list[str] = []
 
@@ -271,7 +273,20 @@ def compose_video_prompt(
     composition = START_IMAGE_NOTE if with_start_image else VIDEO_SHAPE_NOTES[aspect_ratio]
     sections.append(f"=== COMPOSITION ===\n{composition}")
 
-    # Layer 4, the Logo, is left out: Omni isn't shown the Logo yet.
+    # Layer 4: Logo (conditional)
+    if with_logo:
+        # Two images can mean a first and a last frame, so the prompt says what each one is.
+        which = (
+            "The first image is the first frame. The second image is only a reference for "
+            "the brand's logo, not a frame."
+            if with_start_image
+            else "The extra image is the brand's logo."
+        )
+        sections.append(
+            f"=== LOGO ===\n{which} "
+            "Show it clearly at least once, for example "
+            "on a sign, a package or the final frame, without changing its shape or colors."
+        )
 
     # Layer 5: User request (always last)
     sections.append(f"=== VIDEO REQUEST ===\n{user_prompt}")

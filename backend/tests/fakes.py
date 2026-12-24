@@ -33,19 +33,20 @@ def ago(**delta) -> str:
     return (datetime.now(UTC) - timedelta(**delta)).isoformat()
 
 
-def png(width: int = 64, height: int = 64) -> bytes:
+def png(width: int = 64, height: int = 64, color: str = "red") -> bytes:
     out = io.BytesIO()
-    Image.new("RGB", (width, height), "red").save(out, format="PNG")
+    Image.new("RGB", (width, height), color).save(out, format="PNG")
     return out.getvalue()
 
 
 @lru_cache
-def mp4(width: int = 64, height: int = 114) -> bytes:
-    """A real one-second clip, made by ffmpeg."""
+def mp4(width: int = 64, height: int = 114, *, sound: bool = False) -> bytes:
+    """A real one-second red clip, made by ffmpeg; with `sound`, it has an AAC track."""
+    tone = ["-f", "lavfi", "-i", "sine=440:d=1", "-c:a", "aac"] if sound else []
     # Fragmented, because a plain MP4 can't be written to a pipe.
     return subprocess.run(
         [
-            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=red:s={width}x{height}:d=1",
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=red:s={width}x{height}:d=1", *tone,
             "-c:v", "mpeg4", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1",
         ],
         check=True,
@@ -57,7 +58,8 @@ class FakeOmni:
     """Stands in for GeminiOmni: each `create` plays the next script, in order.
 
     A script is what `get` answers on each poll, the last answer repeating; an
-    exception in it is raised. `create_error` makes `create` fail instead.
+    exception in it is raised. `create_error` makes `create` fail instead, and
+    `logo_error` only when it is shown a Logo.
     """
 
     def __init__(
@@ -65,9 +67,11 @@ class FakeOmni:
         *scripts: list[Interaction | ProviderError],
         clip: bytes = b"",
         create_error: ProviderError | None = None,
+        logo_error: ProviderError | None = None,
     ):
         self.clip = clip
         self.create_error = create_error
+        self.logo_error = logo_error
         self.requests: list[dict] = []
         self._waiting = list(scripts)
         self._running: dict[str, list[Interaction | ProviderError]] = {}
@@ -76,6 +80,8 @@ class FakeOmni:
 
     async def create(self, **request) -> str:
         self.requests.append(request)
+        if self.logo_error is not None and request["logo"] is not None:
+            raise self.logo_error
         if self.create_error is not None:
             raise self.create_error
         interaction_id = f"int_{len(self.requests)}"

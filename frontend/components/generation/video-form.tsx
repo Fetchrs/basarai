@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { Clapperboard, Loader2 } from 'lucide-react'
 import { DownloadButton } from '@/components/generation/download-button'
 import { ErrorMessage } from '@/components/generation/error-message'
+import { LogoModeSelector } from '@/components/generation/logo-mode-selector'
 import { PromptInput } from '@/components/generation/prompt-input'
 import { StartImageStrip } from '@/components/generation/start-image-strip'
 import { VideoAccessNotice } from '@/components/generation/video-access-notice'
@@ -17,21 +18,23 @@ import { useGenerate } from '@/hooks/use-generate'
 import { apiRequest } from '@/lib/api'
 import { PLATFORM_PRESETS } from '@/lib/presets'
 import { cropWarning, type StartImage } from '@/lib/start-image'
-import { costEstimateText, VIDEO_LENGTHS, videoCostEstimateUsd } from '@/lib/video'
-import type { VideoLength, VideoPreset } from '@/types'
+import { costEstimateText, VIDEO_LENGTHS, videoCostEstimateUsd, videoLengthLabel } from '@/lib/video'
+import type { LogoMode, VideoLength, VideoPreset } from '@/types'
 
 interface VideoFormProps {
   brandId: string
+  brandHasLogo: boolean
   initialStartImage: StartImage | null
   /** Whether the form is on screen. */
   shown: boolean
 }
 
-export function VideoForm({ brandId, initialStartImage, shown }: VideoFormProps) {
+export function VideoForm({ brandId, brandHasLogo, initialStartImage, shown }: VideoFormProps) {
   const [prompt, setPrompt] = useState('')
   const [startImage, setStartImage] = useState(initialStartImage)
   const [preset, setPreset] = useState<VideoPreset>('instagram_reel')
   const [length, setLength] = useState<VideoLength>(8)
+  const [logoMode, setLogoMode] = useState<LogoMode>('none')
 
   const {
     activeKeys, loading: keysLoading, error: keysError, refetch: refetchKeys,
@@ -79,6 +82,7 @@ export function VideoForm({ brandId, initialStartImage, shown }: VideoFormProps)
       platform_preset: preset,
       length_seconds: length,
       start_image_generation_id: startImage?.id ?? null,
+      logo_mode: logoMode,
     })
   }
 
@@ -126,10 +130,17 @@ export function VideoForm({ brandId, initialStartImage, shown }: VideoFormProps)
             className="self-start"
             value={String(length)}
             onChange={(next) => change(() => setLength(Number(next) as VideoLength))}
-            options={VIDEO_LENGTHS.map((l) => ({ value: String(l), label: `${l}s` }))}
+            options={VIDEO_LENGTHS.map((l) => ({ value: String(l), label: videoLengthLabel(l) }))}
             disabled={fieldsDisabled}
           />
         </div>
+        <LogoModeSelector
+          value={logoMode}
+          onChange={(next) => change(() => setLogoMode(next))}
+          brandHasLogo={brandHasLogo}
+          brandId={brandId}
+          disabled={fieldsDisabled}
+        />
         <Button type="submit" size="lg" className="w-full" disabled={disabled}>
           {submitting ? (
             <>

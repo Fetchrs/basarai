@@ -151,6 +151,7 @@ export interface GenerateVideoRequest {
   length_seconds: VideoLength
   /** One of the Brand's succeeded images, or null to start from the prompt alone. */
   start_image_generation_id: string | null
+  logo_mode: LogoMode
 }
 
 export interface GenerationResponse {
