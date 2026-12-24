@@ -263,12 +263,14 @@ def _video_prompt(
     user_prompt=USER_PROMPT,
     with_logo=False,
     with_start_image=False,
+    logo_attached=True,
 ) -> str:
     return compose_video_prompt(
         user_prompt=user_prompt,
         brand_context=brand_context,
         aspect_ratio=aspect_ratio,
         with_start_image=with_start_image,
+        logo_attached=logo_attached,
         with_logo=with_logo,
     )
 
@@ -454,4 +456,17 @@ def test_with_both_images_the_prompt_says_the_logo_is_not_a_frame():
         "The first image is the first frame. The second image is only a reference for the "
         "brand's logo, not a frame. Show it clearly at least once, for example "
         "on a sign, a package or the final frame, without changing its shape or colors."
+    )
+
+
+@pytest.mark.parametrize("with_start_image", [False, True])
+def test_a_logo_that_is_not_attached_is_asked_for_in_words_that_name_no_image(with_start_image):
+    result = _video_prompt(
+        SAMPLE_BRAND, with_logo=True, logo_attached=False, with_start_image=with_start_image
+    )
+
+    logo_section = result.split("=== LOGO ===\n")[1].split("\n\n===")[0]
+    assert logo_section == (
+        "Show the brand's logo clearly at least once, for example "
+        "on a sign, a package or the final frame."
     )

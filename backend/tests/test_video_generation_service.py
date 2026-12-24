@@ -170,6 +170,7 @@ async def test_gemini_is_sent_the_prompt_composed_from_the_brand_kit_and_the_req
         "model": "gemini-omni-1.2-flash",
         "aspect_ratio": "9:16",
         "length_seconds": 8,
+        "start_image": None,
         "logo": None,
     }
 

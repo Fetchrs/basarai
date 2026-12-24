@@ -174,8 +174,10 @@ async def test_a_refused_logo_is_left_out_and_only_asked_for_in_the_prompt(db, b
     assert row["status"] == "succeeded"
     first, second = omni.requests
     assert first["logo"] is not None
-    assert second == {**first, "logo": None}
-    assert LOGO_LINE in second["prompt"]
+    assert second == {**first, "logo": None, "prompt": second["prompt"]}
+    assert LOGO_LINE in first["prompt"]
+    assert "image" not in second["prompt"].split("=== LOGO ===")[1]
+    assert "Show the brand's logo clearly at least once" in second["prompt"]
 
 
 @pytest.mark.asyncio

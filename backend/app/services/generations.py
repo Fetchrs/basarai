@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from math import gcd
 from mimetypes import guess_type
 from typing import Any
 from uuid import UUID, uuid4
@@ -65,6 +66,7 @@ from app.services.presets import (
     PRESET_TO_ASPECT_RATIO,
     VIDEO_LENGTHS_SECONDS,
     VIDEO_MODEL,
+    PresetSpec,
     video_cost_estimate_usd,
 )
 from app.services.prompt_composer import (
@@ -287,6 +289,11 @@ async def start_video_generation(
     anything is stored, and everything after that ends up on the row.
     """
     body = parse_input(GenerateVideoRequest, request)
+    start_image = None
+    if body.start_image_generation_id is not None:
+        start_image = await asyncio.to_thread(
+            _find_start_image, client, brand, body.start_image_generation_id
+        )
     if body.logo_mode in _LOGO_STAMP_MODES and not brand.logo_path:
         raise LogoRequiredError()
     provider = ProviderEnum.gemini
@@ -305,6 +312,7 @@ async def start_video_generation(
         logo_mode=body.logo_mode,
         now=clock.now(),
         length_seconds=body.length_seconds,
+        start_image=start_image,
     )
     logger.info(
         "generate video start generation_id=%s brand_id=%s preset=%s length_seconds=%d logo_mode=%s",
@@ -351,11 +359,13 @@ def _insert_pending(
     logo_mode: LogoModeEnum,
     now: datetime,
     length_seconds: int | None = None,
+    start_image: dict | None = None,
 ) -> dict:
     """Store a pending Generation unless the Brand's owner is at IN_PROGRESS_LIMIT.
 
     The Platform Preset decides whether it is an image or a video; a video needs
-    its `length_seconds`, which sets its Cost Estimate.
+    its `length_seconds`, which sets its Cost Estimate. `start_image` is the image
+    Generation a video begins from.
 
     The database function counts and inserts under a per-owner lock, so parallel
     starts cannot slip past the limit. An image past its STUCK_AFTER doesn't count, nor
@@ -385,6 +395,8 @@ def _insert_pending(
                 "p_limit": IN_PROGRESS_LIMIT,
                 "p_stuck_before": stuck_before.isoformat(),
                 "p_video_expired_before": video_expired_before.isoformat(),
+                "p_start_image_generation_id": start_image and start_image["id"],
+                "p_warnings": _crop_warnings(start_image, preset) if start_image else [],
             },
         )
         .execute()
@@ -393,6 +405,41 @@ def _insert_pending(
     if not rows:
         raise GenerationLimitReachedError(IN_PROGRESS_LIMIT)
     return rows[0]
+
+
+def _find_start_image(client: Client, brand: OwnedBrand, generation_id: UUID) -> dict:
+    """The Brand's succeeded image Generation with this id; anything else is refused."""
+    try:
+        row = _find_generation(client, brand, generation_id)
+    except GenerationNotFoundError:
+        row = None
+    if (
+        row is None
+        or row["kind"] != GenerationKindEnum.image.value
+        or row["status"] != _SUCCEEDED
+    ):
+        raise InvalidInputError(
+            "This Start Image can't be used. It must be one of this Brand's finished images. "
+            "Choose another one."
+        )
+    return row
+
+
+def _crop_warnings(start_image: dict, preset: PresetSpec) -> list[str]:
+    """What Google will do to a Start Image that isn't in the video's shape."""
+    width, height = start_image["width"], start_image["height"]
+    if width * preset.height == height * preset.width:
+        return []
+    from_shape, to_shape = _shape(width, height), _shape(preset.width, preset.height)
+    return [f"The start image is {from_shape}, so Google will center-crop it to {to_shape}."]
+
+
+def _shape(width: int, height: int) -> str:
+    """The aspect ratio as people write it: 9:16, or 1.9:1 when the exact one is unwieldy."""
+    divisor = gcd(width, height)
+    if max(width, height) // divisor <= 16:
+        return f"{width // divisor}:{height // divisor}"
+    return f"{width / height:.1f}:1"
 
 
 async def _make_image(
@@ -452,16 +499,19 @@ async def _create_interaction(
     client: Client, brand: OwnedBrand, row: dict, api_key: str, omni: GeminiOmni, clock: Clock
 ) -> str:
     """Send the video to Google; returns the interaction id once Google accepts it."""
+    start_image = await asyncio.to_thread(_start_image_of, client, brand, row)
     logo = await asyncio.to_thread(_logo_for_prompt, client, brand, row)
-    prompt = await asyncio.to_thread(_video_prompt, client, brand, row)
+    prompt, prompt_without_logo_image = await asyncio.to_thread(_video_prompts, client, brand, row)
     try:
         async with clock.timeout(CREATE_TIMEOUT_SECONDS):
             return await _create_without_a_refused_logo(
                 omni,
                 logo=logo,
+                prompt=prompt,
+                prompt_without_logo_image=prompt_without_logo_image,
+                start_image=start_image,
                 api_key=api_key,
                 model=row["model"],
-                prompt=prompt,
                 aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
                 length_seconds=row["length_seconds"],
             )
@@ -474,7 +524,12 @@ async def _create_interaction(
 
 
 async def _create_without_a_refused_logo(
-    omni: GeminiOmni, *, logo: InlineImage | None, **request
+    omni: GeminiOmni,
+    *,
+    logo: InlineImage | None,
+    prompt: str,
+    prompt_without_logo_image: str,
+    **request,
 ) -> str:
     """Start the video; if Google refuses it with the Logo's image, try once without.
 
@@ -482,12 +537,12 @@ async def _create_without_a_refused_logo(
     refused again, and that second reason is the one the User sees.
     """
     try:
-        return await omni.create(logo=logo, **request)
+        return await omni.create(logo=logo, prompt=prompt, **request)
     except InputRefusedError as exc:
         if logo is None:
             raise
         logger.warning("video refused with the Logo, trying without it code=%s", exc.code)
-        return await omni.create(logo=None, **request)
+        return await omni.create(logo=None, prompt=prompt_without_logo_image, **request)
 
 
 async def _collect_video(
@@ -643,14 +698,32 @@ def _claim_video(client: Client, row: dict, active_key: dict, now: datetime) -> 
     return api_key if claimed else None
 
 
-def _video_prompt(client: Client, brand: OwnedBrand, row: dict) -> str:
-    """The prompt Omni gets: the User's request, shaped by the Brand Kit."""
-    return compose_video_prompt(
-        user_prompt=row["prompt"],
-        brand_context=brand_kits.prompt_context(client, brand),
-        aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
-        with_logo=_shows_logo(brand, row),
+def _video_prompts(client: Client, brand: OwnedBrand, row: dict) -> tuple[str, str]:
+    """The prompt Omni gets, and the one for a second try without the Logo's image.
+
+    Each is the User's request, shaped by the Brand Kit.
+    """
+    brand_context = brand_kits.prompt_context(client, brand)
+    with_logo_image, without_it = (
+        compose_video_prompt(
+            user_prompt=row["prompt"],
+            brand_context=brand_context,
+            aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
+            with_logo=_shows_logo(brand, row),
+            logo_attached=logo_attached,
+            with_start_image=row["start_image_generation_id"] is not None,
+        )
+        for logo_attached in (True, False)
     )
+    return with_logo_image, without_it
+
+
+def _start_image_of(client: Client, brand: OwnedBrand, row: dict) -> InlineImage | None:
+    """The image a video begins from, or None when it is made from the prompt alone."""
+    if row["start_image_generation_id"] is None:
+        return None
+    image = _find_generation(client, brand, row["start_image_generation_id"])
+    return InlineImage(read_image(client, image), "image/png")
 
 
 def _logo_for_prompt(client: Client, brand: OwnedBrand, row: dict) -> InlineImage | None:

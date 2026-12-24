@@ -12,16 +12,11 @@ from app.services.providers.gemini_omni import (
     InputRefusedError,
     Interaction,
 )
-from tests.fakes import FakeBackground, FakeOmni, FakeSupabase, mp4, png
+from tests.fakes import FakeBackground, FakeClock, FakeOmni, FakeSupabase, mp4, png
 
 ALICE = User(id="user-alice", email="alice@example.com")
 DONE = Interaction("completed")
 IMAGE = png(108, 108)
-
-
-@pytest.fixture(autouse=True)
-def no_waiting_between_polls(monkeypatch):
-    monkeypatch.setattr(generations, "VIDEO_POLL_SECONDS", 0)
 
 
 @pytest.fixture
@@ -57,6 +52,7 @@ async def _start(db, brand, start_image_id, omni=None, background=None, **overri
             **overrides,
         },
         omni=omni or FakeOmni(),
+        clock=FakeClock(),
         run_in_background=background or FakeBackground(),
     )
 
@@ -113,6 +109,9 @@ async def test_a_logo_google_refuses_is_left_out_and_the_start_image_stays(db, b
     assert row["status"] == "succeeded"
     assert [request["logo"] is None for request in omni.requests] == [False, True]
     assert [request["start_image"].data for request in omni.requests] == [IMAGE, IMAGE]
+    first, second = (request["prompt"] for request in omni.requests)
+    assert "The second image is only a reference for the brand's logo" in first
+    assert "second image" not in second
 
 
 @pytest.mark.asyncio

@@ -433,7 +433,7 @@ class _Rpc:
         raise NotImplementedError(self.fn)
 
     def _insert_pending_generation(self) -> list[dict]:
-        """Mirrors supabase/migrations/00020: count and insert under a per-owner lock."""
+        """Mirrors supabase/migrations/00021: count and insert under a per-owner lock."""
         p = self.params
         brand = next((b for b in self.store.rows("brands") if b["id"] == p["p_brand_id"]), None)
         if brand is None:
@@ -459,6 +459,8 @@ class _Rpc:
                 "kind": p["p_kind"],
                 "length_seconds": p["p_length_seconds"],
                 "cost_estimate_usd": p["p_cost_estimate_usd"],
+                "start_image_generation_id": p["p_start_image_generation_id"],
+                "warnings": p["p_warnings"],
                 "brand_id": p["p_brand_id"],
                 "prompt": p["p_prompt"],
                 "provider": p["p_provider"],
