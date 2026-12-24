@@ -24,6 +24,13 @@ logger = logging.getLogger(__name__)
 INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 REQUEST_TIMEOUT_SECONDS = 120.0
 
+# Google's own codes, in lower case, for a request it won't make a video of.
+_BLOCKED_CODES = {
+    "content_blocked", "safety", "jailbreak", "prohibited_content", "blocklist", "recitation",
+    "spii", "language", "image_safety", "image_prohibited_content", "image_recitation",
+    "image_other",
+}
+
 
 @dataclass(frozen=True)
 class Interaction:
@@ -32,14 +39,35 @@ class Interaction:
     error: ProviderError | None = None
 
 
+@dataclass(frozen=True)
+class InlineImage:
+    data: bytes
+    mime_type: str
+
+
+class InputRefusedError(ProviderError):
+    """Google refused the prompt or an image sent with it; its answer doesn't say which."""
+
+
 class GeminiOmni:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
         self._transport = transport
 
     async def create(
-        self, *, api_key: str, model: str, prompt: str, aspect_ratio: str, length_seconds: int
+        self,
+        *,
+        api_key: str,
+        model: str,
+        prompt: str,
+        aspect_ratio: str,
+        length_seconds: int,
+        logo: InlineImage | None = None,
     ) -> str:
-        """Start a 720p video; returns the interaction id while Google makes it."""
+        """Start a 720p video; returns the interaction id while Google makes it.
+
+        `logo` is shown to the model as a reference image. When Google refuses what it
+        was sent, this raises InputRefusedError.
+        """
         logger.info(
             "gemini_omni create: model=%s aspect_ratio=%s length_seconds=%d",
             model, aspect_ratio, length_seconds,
@@ -50,7 +78,7 @@ class GeminiOmni:
             api_key,
             json={
                 "model": model,
-                "input": prompt,
+                "input": prompt if logo is None else [_image_part(logo), _text_part(prompt)],
                 "response_format": {
                     "type": "video",
                     "aspect_ratio": aspect_ratio,
@@ -105,4 +133,31 @@ class GeminiOmni:
                 return response.json()
         except Exception as exc:
             code, user_message = classify_provider_error(exc)
-            raise ProviderError(code, user_message) from exc
+            error = InputRefusedError if _is_input_refusal(exc) else ProviderError
+            raise error(code, user_message) from exc
+
+
+def _image_part(image: InlineImage) -> dict:
+    return {
+        "type": "image",
+        "data": base64.b64encode(image.data).decode(),
+        "mime_type": image.mime_type,
+    }
+
+
+def _text_part(text: str) -> dict:
+    return {"type": "text", "text": text}
+
+
+def _is_input_refusal(exc: Exception) -> bool:
+    if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code != 400:
+        return False
+    return _google_code(exc.response) in {"invalid_request", *_BLOCKED_CODES}
+
+
+def _google_code(response: httpx.Response) -> str | None:
+    """Google's code for an HTTP error, or None when the body isn't its usual JSON."""
+    try:
+        return response.json()["error"]["code"].lower()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
