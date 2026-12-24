@@ -148,6 +148,7 @@ export interface GenerateVideoRequest {
   prompt: string
   platform_preset: VideoPreset
   length_seconds: VideoLength
+  logo_mode: LogoMode
 }
 
 export interface GenerationResponse {
