@@ -119,6 +119,7 @@ def _sample_row(**overrides):
         "start_image_generation_id": None,
         "length_seconds": None,
         "cost_estimate_usd": None,
+        "warnings": [],
         "error_code": None,
         "error_message": None,
         "created_at": "2026-06-07T12:30:00Z",
@@ -173,7 +174,7 @@ def test_a_finished_video_has_its_url_length_cost_estimate_and_an_mp4_filename()
     [_build_history_item, _build_response, _build_detail_response],
     ids=["history", "generate", "detail"],
 )
-def test_every_web_response_has_a_videos_poster_start_image_and_mp4_filename(build):
+def test_every_web_response_has_a_videos_poster_start_image_warnings_and_mp4_filename(build):
     row = _sample_row(
         kind="video",
         provider="gemini",
@@ -184,12 +185,14 @@ def test_every_web_response_has_a_videos_poster_start_image_and_mp4_filename(bui
         start_image_generation_id="00000000-0000-0000-0000-000000000009",
         length_seconds=8,
         cost_estimate_usd=0.56,
+        warnings=["The start image is 1:1, so Google will center-crop it to 9:16."],
     )
 
     response = build(row, "Test Brand").model_dump(mode="json")
 
     assert response["poster_url"].endswith("/brand-videos/brands/aaa/generations/1.jpg")
     assert response["start_image_generation_id"] == "00000000-0000-0000-0000-000000000009"
+    assert response["warnings"] == row["warnings"]
     assert response["download_filename"] == "test-brand-instagram_reel-20260607-123015.mp4"
 
 

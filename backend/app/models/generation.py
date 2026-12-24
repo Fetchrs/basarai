@@ -1,6 +1,7 @@
 from datetime import datetime
 from enum import Enum
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -121,6 +122,10 @@ class GenerateVideoRequest(_PromptedRequest):
     platform_preset: VideoPresetEnum
     length_seconds: Literal[4, 8, 12] = 8
     logo_mode: LogoModeEnum = LogoModeEnum.none
+    start_image_generation_id: UUID | None = Field(
+        default=None,
+        description="A succeeded image Generation of the same Brand to use as the first frame.",
+    )
 
 
 class GenerationResponse(BaseModel):
@@ -140,6 +145,7 @@ class GenerationResponse(BaseModel):
     start_image_generation_id: str | None
     length_seconds: int | None
     cost_estimate_usd: float | None
+    warnings: list[str]
     download_filename: str | None
     error_code: str | None
     error_message: str | None
@@ -164,6 +170,7 @@ class GenerationHistoryItem(BaseModel):
     start_image_generation_id: str | None
     length_seconds: int | None
     cost_estimate_usd: float | None
+    warnings: list[str]
     download_filename: str | None
     error_message: str | None
     created_at: datetime
@@ -202,6 +209,7 @@ class GenerationDetailResponse(BaseModel):
     start_image_generation_id: str | None
     length_seconds: int | None
     cost_estimate_usd: float | None
+    warnings: list[str]
     download_filename: str | None
     error_code: str | None
     error_message: str | None
