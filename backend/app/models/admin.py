@@ -15,6 +15,26 @@ class GenerationProviderBreakdown(BaseModel):
     gemini: int
 
 
+class GenerationKindBreakdown(BaseModel):
+    image: int
+    video: int
+
+
+class FailureCount(BaseModel):
+    """How many images and videos failed with one error code."""
+
+    error_code: str
+    images: int
+    videos: int
+
+
+class VideoSeconds(BaseModel):
+    """How long videos took, from the request to Google until they were stored."""
+
+    median: float
+    p90: float
+
+
 class AdminStatsResponse(BaseModel):
     total_accounts: int
     total_brands: int
@@ -25,6 +45,11 @@ class AdminStatsResponse(BaseModel):
     generations_last_30d: int
     brand_kits_complete: int
     active_provider_keys: int
+    generations_by_kind: GenerationKindBreakdown
+    video_spend_last_30d_usd: float
+    failures_last_30d: list[FailureCount]
+    video_seconds_last_30d: VideoSeconds | None
+    gemini_keys_without_video_access: int
 
 
 class AdminBrandListItem(BaseModel):
@@ -34,6 +59,7 @@ class AdminBrandListItem(BaseModel):
     owner_full_name: str | None
     kit_status: str
     generation_count: int
+    video_count: int
     has_active_key: bool
     created_at: datetime
 

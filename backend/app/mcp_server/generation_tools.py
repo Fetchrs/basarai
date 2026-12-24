@@ -200,9 +200,9 @@ def register(mcp: FastMCP, runtime: GenerationRuntime) -> None:
     async def delete_generation(generation_id: UUID) -> DeletedGeneration:
         """Delete one of your Generations and its stored image. This cannot be undone."""
 
-        def delete(db, user) -> None:
+        def delete(db, user) -> Awaitable[None]:
             brand = generations.owned_brand_of_generation(db, user, generation_id)
-            generations.delete_generation(db, brand, generation_id)
+            return generations.delete_generation(db, brand, generation_id)
 
         await call_service(delete)
         return DeletedGeneration(id=str(generation_id), deleted=True)

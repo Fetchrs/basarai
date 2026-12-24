@@ -1,4 +1,6 @@
+from collections.abc import Callable, Coroutine
 from contextlib import asynccontextmanager
+from typing import Any
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
@@ -8,17 +10,29 @@ from fastapi.responses import JSONResponse
 from mcp.server.fastmcp import FastMCP
 
 from app.config import settings
+from app.core.supabase import get_service_client
 from app.mcp_server.auth import ClerkOAuthTokenVerifier
 from app.mcp_server.server import build_mcp_server, mount_mcp
 from app.routers import admin, brands, generations, health, keys, kit, me
+from app.services import generations as generation_service
 
 
-def create_app(mcp_server: FastMCP | None = None) -> FastAPI:
+async def _resume_videos() -> None:
+    await generation_service.resume_videos(get_service_client())
+
+
+def create_app(
+    mcp_server: FastMCP | None = None,
+    resume_videos: Callable[[], Coroutine[Any, Any, None]] = _resume_videos,
+) -> FastAPI:
+    """The API. `resume_videos` runs in the background when it starts; tests pass their own."""
     mcp_server = mcp_server or build_mcp_server(ClerkOAuthTokenVerifier())
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         async with mcp_server.session_manager.run():
+            # In the background, so a slow database does not hold up the health check.
+            generation_service.run_in_background(resume_videos())
             yield
 
     app = FastAPI(

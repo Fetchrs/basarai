@@ -20,7 +20,13 @@ VIDEO_ERROR_MESSAGES: dict[str, str] = {
     "RATE_LIMITED":          "Google stopped this video. Your key hit its spending or usage limit. Try again later, or raise the limit in AI Studio.",
     "MODEL_RETIRED":         "Video is temporarily unavailable. Google retired the video model Basar uses. Basar is moving to the new one.",
     "EMPTY_RESPONSE":        "The provider returned no video. Please try again.",
+    "TIMEOUT":               "This video took too long. Google didn't finish it within 10 minutes. Basar cancelled it. Try again.",
+    "INTERRUPTED":           "This video was interrupted. Basar restarted before Google accepted it. Try again.",
+    "STORAGE_FAILED":        "Basar couldn't save this video. Google made it, but copying it into Basar failed 3 times. Try again.",
+    "NO_ACTIVE_KEY":         "Basar couldn't collect this video from Google. This Brand no longer has an active Gemini Provider Key. Add or activate one on the Brand's Keys page, then try again.",
 }
+# Also TIMEOUT, for a video that never got its 10 minutes.
+VIDEO_CREATE_TIMEOUT_MESSAGE = "This video didn't start. Google took too long to accept it. Try again."
 
 
 def is_content_refusal(provider_text: str) -> bool:

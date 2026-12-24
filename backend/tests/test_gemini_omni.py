@@ -62,6 +62,15 @@ FREE_PLAN = (
 
 
 @pytest.mark.asyncio
+async def test_create_waits_240_seconds_for_google_to_answer():
+    seen = []
+
+    await _create(_answering(200, {"id": "int_1", "status": "in_progress"}, seen))
+
+    assert seen[0].extensions["timeout"]["read"] == 240
+
+
+@pytest.mark.asyncio
 async def test_create_shows_the_logo_before_the_prompt():
     seen = []
     omni = _answering(200, {"id": "int_1", "status": "in_progress"}, seen)
@@ -240,3 +249,24 @@ async def test_a_completed_interaction_without_a_clip_is_an_empty_response():
         await omni.download(api_key="key-1", interaction_id="int_1")
 
     assert raised.value.code == "EMPTY_RESPONSE"
+
+
+@pytest.mark.asyncio
+async def test_cancel_asks_google_to_stop_the_interaction():
+    seen = []
+    omni = _answering(200, {"id": "int_1", "status": "cancelled"}, seen)
+
+    await omni.cancel(api_key="key-1", interaction_id="int_1")
+
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/v1beta/interactions/int_1/cancel")
+    assert request.headers["x-goog-api-key"] == "key-1"
+    assert request.content == b""
+
+
+@pytest.mark.asyncio
+async def test_a_refused_cancel_is_a_provider_error():
+    omni = _answering(400, {"error": {"code": "failed_precondition", "message": "Not running"}})
+
+    with pytest.raises(ProviderError):
+        await omni.cancel(api_key="key-1", interaction_id="int_1")

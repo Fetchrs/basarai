@@ -14,7 +14,7 @@ import json
 import logging
 from binascii import Error as BinasciiError
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from mimetypes import guess_type
@@ -42,7 +42,11 @@ from app.models.generation import (
 )
 from app.services import brand_kits, brands
 from app.services.brands import OwnedBrand
-from app.services.error_mapping import ERROR_USER_MESSAGES, classify_provider_error
+from app.services.error_mapping import (
+    VIDEO_CREATE_TIMEOUT_MESSAGE,
+    VIDEO_ERROR_MESSAGES,
+    classify_provider_error,
+)
 from app.services.errors import (
     BrandNotFoundError,
     GenerationLimitReachedError,
@@ -71,6 +75,7 @@ from app.services.prompt_composer import (
 from app.services.providers.base import ProviderError, ProviderResult
 from app.services.providers.gemini_image import gemini_generate
 from app.services.providers.gemini_omni import (
+    CREATE_TIMEOUT_SECONDS,
     GeminiOmni,
     InlineImage,
     InputRefusedError,
@@ -87,20 +92,30 @@ _SUCCEEDED = GenerationStatusEnum.succeeded.value
 _FAILED = GenerationStatusEnum.failed.value
 IN_PROGRESS_STATUSES = (_PENDING, _PROCESSING)
 PROVIDER_TIMEOUT_SECONDS = 120.0
-# How long Google has to make a video.
-VIDEO_TIMEOUT_SECONDS = 210.0
-# Background work dies with the process. A Generation still in progress this long
-# after it was created has no work left behind it, so it reads as failed. A video
-# gets longer after the Provider: ffmpeg and two uploads come to about two minutes.
+# How long Google has to make a video, from when it was sent.
+VIDEO_TIMEOUT_SECONDS = 600.0
+# How often Basar tries to copy a finished video into Storage. The wait between tries
+# starts at COPY_BACKOFF_SECONDS and doubles.
+COPY_TRIES = 3
+COPY_BACKOFF_SECONDS = 5.0
+RESUME_RETRY_SECONDS = 30.0
+# Background work dies with the process. A Generation still in progress after this long
+# has no work left behind it, so it reads as failed. For a video this is only the time
+# until Google accepts it: from then on a restarted Basar can pick it up again.
 STUCK_AFTER = {
     GenerationKindEnum.image.value: timedelta(seconds=PROVIDER_TIMEOUT_SECONDS + 120),
-    GenerationKindEnum.video.value: timedelta(seconds=VIDEO_TIMEOUT_SECONDS + 240),
+    GenerationKindEnum.video.value: timedelta(seconds=CREATE_TIMEOUT_SECONDS + 60),
 }
 VIDEO_POLL_SECONDS = 5.0
 # A poll that fails this way says nothing about the video, which Google is still making.
 _POLL_AGAIN_CODES = {"NETWORK", "TIMEOUT", "RATE_LIMITED", "PROVIDER_SERVER_ERROR"}
 STUCK_ERROR_CODE = "INTERRUPTED"
-STUCK_ERROR_MESSAGE = "This Generation stopped before it finished. Please try again."
+STUCK_ERROR_MESSAGES = {
+    GenerationKindEnum.image.value: (
+        "This Generation stopped before it finished. Please try again."
+    ),
+    GenerationKindEnum.video.value: VIDEO_ERROR_MESSAGES[STUCK_ERROR_CODE],
+}
 # How many Generations one User may have in progress at once, across all their Brands.
 IN_PROGRESS_LIMIT = 3
 
@@ -130,7 +145,23 @@ class GenerationPage:
 ProviderCall = Callable[..., Awaitable[ProviderResult]]
 BackgroundRunner = Callable[[Coroutine[Any, Any, None]], None]
 
+
+class Clock:
+    """The time a video's limits go by. Tests pass one they can move."""
+
+    def now(self) -> datetime:
+        return datetime.now(UTC)
+
+    async def sleep(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+
+    def timeout(self, seconds: float) -> AbstractAsyncContextManager:
+        """Raises TimeoutError when the block takes longer than `seconds`."""
+        return asyncio.timeout(seconds)
+
+
 _omni = GeminiOmni()
+_clock = Clock()
 
 # Strong references, so running Generations are not garbage-collected mid-flight.
 _background_tasks: set[asyncio.Task] = set()
@@ -230,6 +261,7 @@ async def start_generation(
         model=MODEL_FOR_PROVIDER[body.provider.value],
         preset_id=body.platform_preset.value,
         logo_mode=body.logo_mode,
+        now=_clock.now(),
     )
     logger.info(
         "generate start generation_id=%s brand_id=%s provider=%s preset=%s logo_mode=%s",
@@ -246,6 +278,7 @@ async def start_video_generation(
     request: GenerateVideoRequest | dict,
     *,
     omni: GeminiOmni = _omni,
+    clock: Clock = _clock,
     run_in_background: BackgroundRunner = run_in_background,
 ) -> dict:
     """Store a pending video Generation, hand the work to the background, return the row.
@@ -270,14 +303,41 @@ async def start_video_generation(
         model=VIDEO_MODEL,
         preset_id=body.platform_preset.value,
         logo_mode=body.logo_mode,
+        now=clock.now(),
         length_seconds=body.length_seconds,
     )
     logger.info(
         "generate video start generation_id=%s brand_id=%s preset=%s length_seconds=%d logo_mode=%s",
         row["id"], brand.id, body.platform_preset.value, body.length_seconds, body.logo_mode.value,
     )
-    run_in_background(_make_video(client, brand, row, active_key, omni))
+    run_in_background(_make_video(client, brand, row, active_key, omni, clock))
     return row
+
+
+async def resume_videos(
+    client: Client,
+    *,
+    omni: GeminiOmni = _omni,
+    clock: Clock = _clock,
+    run_in_background: BackgroundRunner = run_in_background,
+) -> None:
+    """Pick up every video that Google accepted before Basar stopped; for application startup.
+
+    Tries until the database answers: these videos never read as stuck, so without
+    this they would stay in progress.
+    """
+    while True:
+        try:
+            rows = await asyncio.to_thread(_videos_at_google, client)
+            break
+        except Exception:
+            logger.exception("could not look for videos to resume, trying again")
+            await clock.sleep(RESUME_RETRY_SECONDS)
+    for row in rows:
+        logger.info(
+            "video resumed generation_id=%s brand_id=%s", row["id"], row["brand_id"]
+        )
+        run_in_background(_resume_video(client, row, omni, clock))
 
 
 def _insert_pending(
@@ -289,6 +349,7 @@ def _insert_pending(
     model: str,
     preset_id: str,
     logo_mode: LogoModeEnum,
+    now: datetime,
     length_seconds: int | None = None,
 ) -> dict:
     """Store a pending Generation unless the Brand's owner is at IN_PROGRESS_LIMIT.
@@ -297,11 +358,12 @@ def _insert_pending(
     its `length_seconds`, which sets its Cost Estimate.
 
     The database function counts and inserts under a per-owner lock, so parallel
-    starts cannot slip past the limit. Rows older than an image's STUCK_AFTER don't
-    count, whatever their kind: the function takes one cutoff.
+    starts cannot slip past the limit. An image past its STUCK_AFTER doesn't count, nor
+    does a video VIDEO_TIMEOUT_SECONDS after it was sent.
     """
     preset = PLATFORM_PRESETS[preset_id]
-    stuck_before = datetime.now(UTC) - STUCK_AFTER[GenerationKindEnum.image.value]
+    stuck_before = now - STUCK_AFTER[GenerationKindEnum.image.value]
+    video_expired_before = now - timedelta(seconds=VIDEO_TIMEOUT_SECONDS)
     rows = (
         client.rpc(
             "insert_pending_generation",
@@ -322,6 +384,7 @@ def _insert_pending(
                 ),
                 "p_limit": IN_PROGRESS_LIMIT,
                 "p_stuck_before": stuck_before.isoformat(),
+                "p_video_expired_before": video_expired_before.isoformat(),
             },
         )
         .execute()
@@ -340,7 +403,7 @@ async def _make_image(
     Everything but the Provider call is blocking (database, Vault, storage, image
     processing), so it runs in a worker thread and the event loop stays free.
     """
-    async with _failures_marked(client, brand, row):
+    async with _failures_marked(client, row, _clock):
         request = await asyncio.to_thread(_claim, client, brand, row, active_key)
         if request is None:
             logger.warning("generate skipped, no longer pending generation_id=%s", row["id"])
@@ -350,33 +413,64 @@ async def _make_image(
 
 
 async def _make_video(
-    client: Client, brand: OwnedBrand, row: dict, active_key: dict, omni: GeminiOmni
+    client: Client,
+    brand: OwnedBrand,
+    row: dict,
+    active_key: dict,
+    omni: GeminiOmni,
+    clock: Clock,
 ) -> None:
     """Drive a pending video Generation to `succeeded` or `failed`. Never raises."""
-    async with _failures_marked(client, brand, row):
-        api_key = await asyncio.to_thread(_claim_video, client, row, active_key)
+    async with _failures_marked(client, row, clock):
+        api_key = await asyncio.to_thread(_claim_video, client, row, active_key, clock.now())
         if api_key is None:
             logger.warning("generate skipped, no longer pending generation_id=%s", row["id"])
             return
+        interaction_id = await _create_interaction(client, brand, row, api_key, omni, clock)
+        accepted = await asyncio.to_thread(
+            _update_processing, client, row["id"], {"provider_request_id": interaction_id}
+        )
+        if not accepted:
+            logger.warning("video deleted before Google accepted it generation_id=%s", row["id"])
+            await _cancel(omni, api_key, interaction_id)
+            return
+        await _collect_video(client, brand, accepted[0], active_key, api_key, omni, clock)
+
+
+async def _resume_video(client: Client, row: dict, omni: GeminiOmni, clock: Clock) -> None:
+    """Drive a video that Google accepted to `succeeded` or `failed`. Never raises."""
+    async with _failures_marked(client, row, clock):
         try:
-            async with asyncio.timeout(VIDEO_TIMEOUT_SECONDS):
-                interaction_id = await _create_without_a_refused_logo(
-                    omni,
-                    logo=await asyncio.to_thread(_logo_for_prompt, client, brand, row),
-                    api_key=api_key,
-                    model=row["model"],
-                    prompt=await asyncio.to_thread(_video_prompt, client, brand, row),
-                    aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
-                    length_seconds=row["length_seconds"],
-                )
-                await asyncio.to_thread(
-                    _update_processing, client, row["id"], {"provider_request_id": interaction_id}
-                )
-                await _wait_until_completed(omni, api_key, interaction_id)
-                video = await omni.download(api_key=api_key, interaction_id=interaction_id)
-        except TimeoutError as exc:
-            raise ProviderError("TIMEOUT", ERROR_USER_MESSAGES["TIMEOUT"]) from exc
-        await asyncio.to_thread(_store_video, client, brand, row, active_key, video)
+            active_key, api_key = await asyncio.to_thread(_key_for, client, row)
+        except MissingProviderKeyError as exc:
+            raise ProviderError(exc.code, VIDEO_ERROR_MESSAGES[exc.code]) from exc
+        brand = await asyncio.to_thread(_brand_of, client, row)
+        await _collect_video(client, brand, row, active_key, api_key, omni, clock)
+
+
+async def _create_interaction(
+    client: Client, brand: OwnedBrand, row: dict, api_key: str, omni: GeminiOmni, clock: Clock
+) -> str:
+    """Send the video to Google; returns the interaction id once Google accepts it."""
+    logo = await asyncio.to_thread(_logo_for_prompt, client, brand, row)
+    prompt = await asyncio.to_thread(_video_prompt, client, brand, row)
+    try:
+        async with clock.timeout(CREATE_TIMEOUT_SECONDS):
+            return await _create_without_a_refused_logo(
+                omni,
+                logo=logo,
+                api_key=api_key,
+                model=row["model"],
+                prompt=prompt,
+                aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
+                length_seconds=row["length_seconds"],
+            )
+    except TimeoutError as exc:
+        raise ProviderError("TIMEOUT", VIDEO_CREATE_TIMEOUT_MESSAGE) from exc
+    except ProviderError as exc:
+        if exc.code != "TIMEOUT":
+            raise
+        raise ProviderError("TIMEOUT", VIDEO_CREATE_TIMEOUT_MESSAGE) from exc
 
 
 async def _create_without_a_refused_logo(
@@ -396,10 +490,36 @@ async def _create_without_a_refused_logo(
         return await omni.create(logo=None, **request)
 
 
-async def _wait_until_completed(omni: GeminiOmni, api_key: str, interaction_id: str) -> None:
-    """Poll the interaction until its video is ready; raises ProviderError if it failed."""
+async def _collect_video(
+    client: Client,
+    brand: OwnedBrand,
+    row: dict,
+    active_key: dict,
+    api_key: str,
+    omni: GeminiOmni,
+    clock: Clock,
+) -> None:
+    """Wait for Google to make the video, then copy it into Storage.
+
+    Two processes may do this for one video, such as the old and the new container
+    during a deploy. Only the first to change its status does; the other one's changes
+    find the Generation no longer processing.
+    """
+    if await _completed_in_time(client, row, api_key, omni, clock):
+        await _copy_video(client, brand, row, active_key, api_key, omni, clock)
+
+
+async def _completed_in_time(
+    client: Client, row: dict, api_key: str, omni: GeminiOmni, clock: Clock
+) -> bool:
+    """Poll the interaction until its video is ready; raises ProviderError if it failed.
+
+    False when Google ran out of time: the Generation is then failed, and Google is
+    asked to stop.
+    """
+    interaction_id = row["provider_request_id"]
+    deadline = datetime.fromisoformat(row["sent_at"]) + timedelta(seconds=VIDEO_TIMEOUT_SECONDS)
     while True:
-        await asyncio.sleep(VIDEO_POLL_SECONDS)
         try:
             interaction = await omni.get(api_key=api_key, interaction_id=interaction_id)
         except ProviderError as exc:
@@ -409,25 +529,86 @@ async def _wait_until_completed(omni: GeminiOmni, api_key: str, interaction_id: 
                 "video poll failed, trying again interaction_id=%s code=%s",
                 interaction_id, exc.code,
             )
-            continue
-        if interaction.error is not None:
-            raise interaction.error
-        if interaction.status == "completed":
+        else:
+            if interaction.error is not None:
+                raise interaction.error
+            if interaction.status == "completed":
+                return True
+        if clock.now() >= deadline:
+            break
+        await clock.sleep(VIDEO_POLL_SECONDS)
+
+    # Failed first, then cancelled: another poller that sees the cancelled interaction
+    # would otherwise store its own reason for it.
+    await asyncio.to_thread(
+        _mark_failed, client, row["id"], "TIMEOUT", VIDEO_ERROR_MESSAGES["TIMEOUT"], clock.now()
+    )
+    logger.warning("video timed out generation_id=%s", row["id"])
+    await _cancel(omni, api_key, interaction_id)
+    return False
+
+
+async def _copy_video(
+    client: Client,
+    brand: OwnedBrand,
+    row: dict,
+    active_key: dict,
+    api_key: str,
+    omni: GeminiOmni,
+    clock: Clock,
+) -> None:
+    """Bring the finished clip into Storage; the Generation fails after COPY_TRIES tries.
+
+    Google keeps the clip for days, so each try reads it from there again.
+    """
+    for failed_tries in range(COPY_TRIES):
+        if failed_tries:
+            await clock.sleep(COPY_BACKOFF_SECONDS * 2 ** (failed_tries - 1))
+        try:
+            video = await omni.download(
+                api_key=api_key, interaction_id=row["provider_request_id"]
+            )
+            await asyncio.to_thread(_store_video, client, brand, row, active_key, video, clock)
             return
+        except Exception as exc:
+            if isinstance(exc, ProviderError) and exc.code == "EMPTY_RESPONSE":
+                # Google made no clip, so there is nothing to copy.
+                raise
+            logger.warning("copying video failed generation_id=%s", row["id"], exc_info=True)
+
+    await asyncio.to_thread(
+        _mark_failed,
+        client,
+        row["id"],
+        "STORAGE_FAILED",
+        VIDEO_ERROR_MESSAGES["STORAGE_FAILED"],
+        clock.now(),
+    )
+    await asyncio.to_thread(_remove_unused_files, client, row)
+
+
+async def _cancel(omni: GeminiOmni, api_key: str, interaction_id: str) -> None:
+    """Ask Google to stop making a video, best effort."""
+    try:
+        await omni.cancel(api_key=api_key, interaction_id=interaction_id)
+    except Exception:
+        logger.warning("could not cancel video interaction_id=%s", interaction_id, exc_info=True)
 
 
 @asynccontextmanager
-async def _failures_marked(client: Client, brand: OwnedBrand, row: dict) -> AsyncIterator[None]:
+async def _failures_marked(client: Client, row: dict, clock: Clock) -> AsyncIterator[None]:
     """Turn anything raised while making a Generation into a `failed` row. Never raises."""
     generation_id = row["id"]
-    brand_id = brand.id
+    brand_id = row["brand_id"]
     try:
         yield
     except ProviderError as e:
         # First, so whoever sees the failure also sees the flag.
         if e.code == "VIDEO_NOT_AVAILABLE":
             await asyncio.to_thread(_flag_key_without_video, client, row)
-        await asyncio.to_thread(_mark_failed, client, generation_id, e.code, e.user_message)
+        await asyncio.to_thread(
+            _mark_failed, client, generation_id, e.code, e.user_message, clock.now()
+        )
         logger.info(
             "generate failed code=%s generation_id=%s brand_id=%s",
             e.code, generation_id, brand_id,
@@ -439,13 +620,13 @@ async def _failures_marked(client: Client, brand: OwnedBrand, row: dict) -> Asyn
         )
         try:
             await asyncio.to_thread(
-                _mark_failed, client, generation_id, "INTERNAL_ERROR", "Internal error"
+                _mark_failed, client, generation_id, "INTERNAL_ERROR", "Internal error", clock.now()
             )
         except Exception:
             logger.exception("could not mark generation failed generation_id=%s", generation_id)
 
 
-def _claim_video(client: Client, row: dict, active_key: dict) -> str | None:
+def _claim_video(client: Client, row: dict, active_key: dict, now: datetime) -> str | None:
     """Move the video to `processing`, about to be sent; returns the Gemini API key.
 
     Returns None when the Generation is no longer pending, so it has no work left.
@@ -453,7 +634,7 @@ def _claim_video(client: Client, row: dict, active_key: dict) -> str | None:
     api_key = read_secret(active_key["vault_secret_id"], client)
     claimed = (
         client.table("generations")
-        .update({"status": _PROCESSING, "sent_at": datetime.now(UTC).isoformat()})
+        .update({"status": _PROCESSING, "sent_at": now.isoformat()})
         .eq("id", row["id"])
         .eq("status", _PENDING)
         .execute()
@@ -542,48 +723,80 @@ def _store_image(
         row,
         active_key,
         {"image_path": image_path, "provider_request_id": result.request_id},
+        _clock.now(),
     )
     if not finished:
         bucket.remove([image_path])
 
 
 def _store_video(
-    client: Client, brand: OwnedBrand, row: dict, active_key: dict, video: bytes
+    client: Client, brand: OwnedBrand, row: dict, active_key: dict, video: bytes, clock: Clock
 ) -> None:
     """Stamp the Logo if the Logo Mode asks for it, store the clip and its first frame, finish."""
     if LogoModeEnum(row["logo_mode"]) in _LOGO_STAMP_MODES:
         logo = client.storage.from_(settings.STORAGE_BUCKET).download(brand.logo_path)
         video = stamp_logo(video, logo)
     poster = first_frame_jpeg(video)
-    folder = f"brands/{brand.id}/generations/{row['id']}"
-    video_path, poster_path = f"{folder}.mp4", f"{folder}.jpg"
+    video_path, poster_path = _video_files(row)
     bucket = client.storage.from_(settings.VIDEO_STORAGE_BUCKET)
-    try:
-        bucket.upload(poster_path, poster, {"content-type": "image/jpeg", "upsert": "false"})
-        bucket.upload(video_path, video, {"content-type": "video/mp4", "upsert": "false"})
-    except Exception:
-        # Both paths: an upload that timed out here may still have been stored.
-        try:
-            bucket.remove([video_path, poster_path])
-        except Exception:  # noqa: BLE001 - the upload's own error matters more
-            logger.warning("could not remove files of a failed video generation_id=%s", row["id"])
-        raise
+    # Upserts, because an earlier try or another poller may have stored the same files.
+    bucket.upload(poster_path, poster, {"content-type": "image/jpeg", "upsert": "true"})
+    bucket.upload(video_path, video, {"content-type": "video/mp4", "upsert": "true"})
     if not _finish(
-        client, brand, row, active_key, {"video_path": video_path, "poster_path": poster_path}
+        client,
+        brand,
+        row,
+        active_key,
+        {"video_path": video_path, "poster_path": poster_path},
+        clock.now(),
     ):
-        bucket.remove([video_path, poster_path])
+        _remove_unused_files(client, row)
+
+
+def _video_files(row: dict) -> tuple[str, str]:
+    """Where a video's clip and first frame go in Storage."""
+    folder = f"brands/{row['brand_id']}/generations/{row['id']}"
+    return f"{folder}.mp4", f"{folder}.jpg"
+
+
+def _remove_unused_files(client: Client, row: dict) -> None:
+    """Remove the files of a video that is no longer processing, best effort.
+
+    They stay when it succeeded: another poller finished it, with these same files.
+    """
+    try:
+        current = (
+            client.table("generations")
+            .select("status")
+            .eq("id", row["id"])
+            .maybe_single()
+            .execute()
+        )
+        if current is not None and current.data["status"] == _SUCCEEDED:
+            return
+        client.storage.from_(settings.VIDEO_STORAGE_BUCKET).remove(list(_video_files(row)))
+    except Exception:
+        logger.warning(
+            "could not remove files of an unfinished video generation_id=%s",
+            row["id"], exc_info=True,
+        )
 
 
 def _finish(
-    client: Client, brand: OwnedBrand, row: dict, active_key: dict, result: dict
+    client: Client,
+    brand: OwnedBrand,
+    row: dict,
+    active_key: dict,
+    result: dict,
+    now: datetime,
 ) -> bool:
     """Move a processing Generation to `succeeded` with its `result` columns.
 
-    False when it was reported as failed (see STUCK_AFTER) or deleted while we
-    worked: the caller then removes the files it stored, so none is orphaned.
+    False when it was reported as failed (see STUCK_AFTER), deleted, or finished by
+    another poller while we worked: the caller then removes files nobody uses.
     """
     generation_id = row["id"]
-    now_iso = datetime.now(UTC).isoformat()
+    now_iso = now.isoformat()
     finished = _update_processing(
         client, generation_id, {"status": _SUCCEEDED, "completed_at": now_iso, **result}
     )
@@ -687,11 +900,13 @@ def _history_filters(**filters: str | None) -> dict[str, str]:
     return given
 
 
-def get_generation(client: Client, brand: OwnedBrand, generation_id: UUID | str) -> dict:
+def get_generation(
+    client: Client, brand: OwnedBrand, generation_id: UUID | str, *, clock: Clock = _clock
+) -> dict:
     """One Generation of `brand`, in whatever status it is in."""
     row = _find_generation(client, brand, generation_id)
-    if _is_stuck(row):
-        failed = _mark_failed(client, row["id"], STUCK_ERROR_CODE, STUCK_ERROR_MESSAGE)
+    if _is_stuck(row, clock.now()):
+        failed = _mark_stuck(client, row, clock.now())
         row = failed[0] if failed else _find_generation(client, brand, generation_id)
     logger.debug(
         "history detail brand_id=%s generation_id=%s status=%s",
@@ -765,25 +980,51 @@ def read_image(client: Client, row: dict) -> bytes:
 
 
 def fail_stuck_generations(client: Client, brand: OwnedBrand) -> None:
-    """Mark the Brand's Generations in progress for longer than STUCK_AFTER as failed."""
-    for kind, stuck_after in STUCK_AFTER.items():
-        cutoff = datetime.now(UTC) - stuck_after
-        stuck = (
-            client.table("generations")
-            .update(_failure(STUCK_ERROR_CODE, STUCK_ERROR_MESSAGE))
-            .eq("brand_id", brand.id)
-            .eq("kind", kind)
-            .in_("status", list(IN_PROGRESS_STATUSES))
-            .lt("created_at", cutoff.isoformat())
-            .execute()
-            .data
-        )
-        for row in stuck or []:
-            logger.warning("generation stuck, marked failed generation_id=%s", row["id"])
+    """Mark the Brand's Generations that have no work left behind them as failed."""
+    in_progress = (
+        client.table("generations")
+        .select("*")
+        .eq("brand_id", brand.id)
+        .in_("status", list(IN_PROGRESS_STATUSES))
+        .execute()
+        .data
+    )
+    now = _clock.now()
+    for row in in_progress or []:
+        if _is_stuck(row, now):
+            _mark_stuck(client, row, now)
 
 
-def delete_generation(client: Client, brand: OwnedBrand, generation_id: UUID | str) -> None:
-    """Delete a Generation and its stored files."""
+async def delete_generation(
+    client: Client,
+    brand: OwnedBrand,
+    generation_id: UUID | str,
+    *,
+    omni: GeminiOmni = _omni,
+    run_in_background: BackgroundRunner = run_in_background,
+) -> None:
+    """Delete a Generation and its stored files.
+
+    Google is asked to stop a video it is still making. That is best effort and runs in
+    the background, so the delete neither waits for Google nor fails with it.
+    """
+    row = await asyncio.to_thread(_delete_row_and_files, client, brand, generation_id)
+    if _is_at_google(row):
+        run_in_background(_cancel_deleted_video(client, row, omni))
+
+
+async def _cancel_deleted_video(client: Client, row: dict, omni: GeminiOmni) -> None:
+    """Ask Google to stop making a video whose Generation is gone, best effort."""
+    try:
+        _, api_key = await asyncio.to_thread(_key_for, client, row)
+    except Exception:
+        logger.warning("no key to cancel a deleted video generation_id=%s", row["id"], exc_info=True)
+        return
+    await _cancel(omni, api_key, row["provider_request_id"])
+
+
+def _delete_row_and_files(client: Client, brand: OwnedBrand, generation_id: UUID | str) -> dict:
+    """Delete a Generation and its stored files; returns the row as it was."""
     row = _find_generation(client, brand, generation_id)
     brand_id = brand.id
 
@@ -805,9 +1046,14 @@ def delete_generation(client: Client, brand: OwnedBrand, generation_id: UUID | s
     # reachable. If the DB delete then fails, a retry heals it: the storage
     # remove above tolerates an already-missing object.
     try:
-        client.table("generations").delete().eq("id", str(generation_id)).eq(
-            "brand_id", brand_id
-        ).execute()
+        deleted = (
+            client.table("generations")
+            .delete()
+            .eq("id", str(generation_id))
+            .eq("brand_id", brand_id)
+            .execute()
+            .data
+        )
     except Exception as exc:
         logger.error(
             "db delete failed after storage removal brand_id=%s generation_id=%s paths=%s error=%s",
@@ -818,6 +1064,8 @@ def delete_generation(client: Client, brand: OwnedBrand, generation_id: UUID | s
         ) from exc
 
     logger.info("generation deleted brand_id=%s generation_id=%s", brand_id, generation_id)
+    # Google may have accepted a video since `row` was read.
+    return deleted[0] if deleted else row
 
 
 def encode_cursor(created_at: str, row_id: str) -> str:
@@ -865,11 +1113,50 @@ def _active_key(client: Client, brand_id: str, provider: str) -> dict:
     return result.data
 
 
-def _mark_failed(client: Client, generation_id: str, code: str, message: str) -> list[dict]:
+def _is_at_google(row: dict) -> bool:
+    """Whether the row is a video that Google accepted and Basar has not finished."""
+    return (
+        row["kind"] == GenerationKindEnum.video.value
+        and row["status"] == _PROCESSING
+        and row["provider_request_id"] is not None
+    )
+
+
+def _videos_at_google(client: Client) -> list[dict]:
+    """The videos of every Brand that Google accepted and Basar has not finished."""
+    rows = (
+        client.table("generations")
+        .select("*")
+        .eq("kind", GenerationKindEnum.video.value)
+        .eq("status", _PROCESSING)
+        .execute()
+        .data
+    )
+    return [row for row in rows if _is_at_google(row)]
+
+
+def _brand_of(client: Client, row: dict) -> OwnedBrand:
+    """The Generation's Brand, for work that no User's request is behind."""
+    result = client.table("brands").select("*").eq("id", row["brand_id"]).single().execute()
+    return OwnedBrand.from_row(result.data)
+
+
+def _key_for(client: Client, row: dict) -> tuple[dict, str]:
+    """The Brand's active Provider Key for a Generation, and its secret."""
+    active_key = _active_key(client, row["brand_id"], row["provider"])
+    api_key = read_secret(active_key["vault_secret_id"], client)
+    if not api_key:
+        raise MissingProviderKeyError(row["provider"])
+    return active_key, api_key
+
+
+def _mark_failed(
+    client: Client, generation_id: str, code: str, message: str, now: datetime
+) -> list[dict]:
     """Fail the Generation if it is still in progress; returns the rows it changed."""
     return (
         client.table("generations")
-        .update(_failure(code, message))
+        .update(_failure(code, message, now))
         .eq("id", str(generation_id))
         .in_("status", list(IN_PROGRESS_STATUSES))
         .execute()
@@ -877,20 +1164,37 @@ def _mark_failed(client: Client, generation_id: str, code: str, message: str) ->
     )
 
 
-def _failure(code: str, message: str) -> dict:
+def _failure(code: str, message: str, now: datetime) -> dict:
     return {
         "status": _FAILED,
         "error_code": code,
         "error_message": (message or "")[:1000],
-        "completed_at": datetime.now(UTC).isoformat(),
+        "completed_at": now.isoformat(),
     }
 
 
-def _is_stuck(row: dict) -> bool:
-    if row["status"] not in IN_PROGRESS_STATUSES:
+def _is_stuck(row: dict, now: datetime) -> bool:
+    """Whether the work behind the Generation is gone and nothing can pick it up again."""
+    if row["status"] not in IN_PROGRESS_STATUSES or row["provider_request_id"]:
         return False
-    created_at = datetime.fromisoformat(row["created_at"])
-    return datetime.now(UTC) - created_at > STUCK_AFTER[row["kind"]]
+    since = datetime.fromisoformat(row["sent_at"] or row["created_at"])
+    return now - since > STUCK_AFTER[row["kind"]]
+
+
+def _mark_stuck(client: Client, row: dict, now: datetime) -> list[dict]:
+    """Fail a stuck Generation, unless the Provider accepted it since `row` was read."""
+    failed = (
+        client.table("generations")
+        .update(_failure(STUCK_ERROR_CODE, STUCK_ERROR_MESSAGES[row["kind"]], now))
+        .eq("id", row["id"])
+        .in_("status", list(IN_PROGRESS_STATUSES))
+        .is_("provider_request_id", "null")
+        .execute()
+        .data
+    )
+    if failed:
+        logger.warning("generation stuck, marked failed generation_id=%s", row["id"])
+    return failed
 
 
 def _touch_key(client: Client, key_id: str, now_iso: str) -> None:

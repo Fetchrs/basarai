@@ -15,18 +15,13 @@ from app.services.providers.gemini_omni import (
     InputRefusedError,
     Interaction,
 )
-from tests.fakes import FakeBackground, FakeOmni, FakeSupabase, mp4, png
+from tests.fakes import FakeBackground, FakeClock, FakeOmni, FakeSupabase, mp4, png
 
 ALICE = User(id="user-alice", email="alice@example.com")
 LOGO = png(120, 60, "lime")
 DONE = Interaction("completed")
 LOGO_LINE = "The extra image is the brand's logo."
 REFUSED = InputRefusedError("PROVIDER_CLIENT_ERROR", "The provider rejected this request.")
-
-
-@pytest.fixture(autouse=True)
-def no_waiting_between_polls(monkeypatch):
-    monkeypatch.setattr(generations, "VIDEO_POLL_SECONDS", 0)
 
 
 @pytest.fixture
@@ -50,7 +45,7 @@ def brand_without_logo(db):
     return brands.get_owned_brand(db, ALICE, row["id"])
 
 
-async def _start(db, brand, logo_mode: str, omni=None, background=None) -> dict:
+async def _start(db, brand, logo_mode: str, omni=None, background=None, clock=None) -> dict:
     return await generations.start_video_generation(
         db,
         brand,
@@ -60,14 +55,15 @@ async def _start(db, brand, logo_mode: str, omni=None, background=None) -> dict:
             "logo_mode": logo_mode,
         },
         omni=omni or FakeOmni(),
+        clock=clock or FakeClock(),
         run_in_background=background or FakeBackground(),
     )
 
 
-async def _run(db, brand, logo_mode: str, omni: FakeOmni) -> dict:
+async def _run(db, brand, logo_mode: str, omni: FakeOmni, clock=None) -> dict:
     """Start a video, run its background work, return the Generation it left."""
     background = FakeBackground()
-    started = await _start(db, brand, logo_mode, omni, background)
+    started = await _start(db, brand, logo_mode, omni, background, clock)
     await background.run_all()
     return generations.get_generation(db, brand, started["id"])
 
@@ -110,6 +106,25 @@ async def test_stamp_modes_store_the_clip_and_its_first_frame_with_the_logo_on(
     assert row["status"] == "succeeded"
     assert _has_logo_stamp(db.videos[row["poster_path"]])
     assert _has_logo_stamp(first_frame_jpeg(db.videos[row["video_path"]]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("logo_mode", ["watermark", "both"])
+async def test_a_logo_that_cannot_be_stamped_fails_the_copy(db, brand, logo_mode):
+    downloads = []
+    omni = FakeOmni([DONE], clip=mp4(400, 200))
+    omni.on_download = downloads.append
+    if logo_mode == "both":
+        # The Logo is readable while the prompt is made, and gone by the time it is stamped.
+        omni.on_get = lambda _interaction_id: db.objects.clear()
+    else:
+        db.objects.clear()
+
+    row = await _run(db, brand, logo_mode, omni)
+
+    assert (row["status"], row["error_code"]) == ("failed", "STORAGE_FAILED")
+    assert len(downloads) == 3
+    assert db.videos == {}
 
 
 @pytest.mark.asyncio
@@ -161,6 +176,23 @@ async def test_a_refused_logo_is_left_out_and_only_asked_for_in_the_prompt(db, b
     assert first["logo"] is not None
     assert second == {**first, "logo": None}
     assert LOGO_LINE in second["prompt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("seconds_each", "outcome"), [(119, ("succeeded", None)), (121, ("failed", "TIMEOUT"))]
+)
+async def test_both_tries_share_the_240_seconds_google_has_to_accept(
+    db, brand, seconds_each, outcome
+):
+    clock = FakeClock()
+    omni = FakeOmni([DONE], clip=mp4(), logo_error=REFUSED)
+    omni.on_create = lambda: clock.sleep(seconds_each)
+
+    row = await _run(db, brand, "prompt", omni, clock)
+
+    assert len(omni.requests) == 2
+    assert (row["status"], row["error_code"]) == outcome
 
 
 @pytest.mark.asyncio

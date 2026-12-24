@@ -100,6 +100,7 @@ export function AdminBrandsTable({
                 <th className="px-4 py-3">Owner</th>
                 <th className="px-4 py-3">Kit status</th>
                 <th className="px-4 py-3 text-right">Generations</th>
+                <th className="px-4 py-3 text-right">Videos</th>
                 <th className="px-4 py-3">Active key</th>
                 <th className="px-4 py-3">Created</th>
               </tr>
@@ -123,6 +124,9 @@ export function AdminBrandsTable({
                   </td>
                   <td className="px-4 py-3 text-right tabular-nums">
                     {brand.generation_count}
+                  </td>
+                  <td className="px-4 py-3 text-right tabular-nums">
+                    {brand.video_count}
                   </td>
                   <td className="px-4 py-3">
                     {brand.has_active_key ? (

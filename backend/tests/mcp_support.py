@@ -2,14 +2,15 @@
 
 `running_app` builds a fresh FastAPI app whose MCP token check is a fake that
 maps bearer tokens to Users, points the tools at a FakeSupabase, and runs the
-app's lifespan. A GenerationRuntime swaps in a test Provider, background runner
-and get_generation wait. `agent_session` opens an initialized MCP client
-session on it. `connect_agent` does both for the common case of one signed-in
-User.
+app's lifespan, which resumes no videos unless told how. A GenerationRuntime swaps
+in a test Provider, background runner and get_generation wait. `agent_session` opens
+an initialized MCP client session on it. `connect_agent` does both for the common
+case of one signed-in User.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
+from typing import Any
 from unittest.mock import patch
 
 import httpx
@@ -40,17 +41,22 @@ class FakeTokenVerifier:
         return AgentAccessToken(token=token, client_id="test-agent", scopes=[], user=user)
 
 
+async def no_videos_to_resume() -> None:
+    """For an app under test, whose database and Provider would be the real ones."""
+
+
 @asynccontextmanager
 async def running_app(
     db: FakeSupabase,
     users_by_token: dict[str, User] | None = None,
     generation_runtime: GenerationRuntime | None = None,
+    resume_videos: Callable[[], Coroutine[Any, Any, None]] = no_videos_to_resume,
 ) -> AsyncIterator[httpx.AsyncClient]:
     server = build_mcp_server(
         token_verifier=FakeTokenVerifier(users_by_token or {}),
         generation_runtime=generation_runtime,
     )
-    app = create_app(mcp_server=server)
+    app = create_app(mcp_server=server, resume_videos=resume_videos)
     with patch.object(auth, "get_service_client", lambda: db):
         async with app.router.lifespan_context(app):
             transport = httpx.ASGITransport(app=app)
