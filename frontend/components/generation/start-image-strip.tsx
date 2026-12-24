@@ -115,7 +115,7 @@ function Tile({ label, chosen, onChoose, disabled, children }: TileProps) {
       onClick={onChoose}
       className={cn(
         'flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-card text-[11px] text-muted-foreground transition-colors duration-fast ease-out',
-        chosen ? 'border-brand ring-2 ring-brand/30' : 'border-border hover:border-brand-border',
+        chosen ? 'border-brand ring-2 ring-[var(--brand-ring)]' : 'border-border hover:border-brand-border',
         disabled && 'cursor-not-allowed opacity-50',
       )}
     >

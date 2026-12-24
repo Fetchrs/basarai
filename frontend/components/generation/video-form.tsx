@@ -88,7 +88,7 @@ export function VideoForm({ brandId, brandHasLogo, initialStartImage, shown }: V
 
   return (
     <div className="grid gap-[22px] xl:grid-cols-[minmax(360px,430px)_1fr] xl:items-start">
-      <form onSubmit={handleSubmit} className="flex flex-col gap-[13px]">
+      <form onSubmit={handleSubmit} className="flex min-w-0 flex-col gap-[13px]">
         <div>
           <h1 className="text-[30px] font-semibold leading-[1.16] tracking-tight">Make a video</h1>
           <p className="mt-1 text-[14px] text-muted-foreground">
