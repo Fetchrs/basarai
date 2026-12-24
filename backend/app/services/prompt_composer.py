@@ -162,7 +162,7 @@ PLATFORM_NOTES: dict[str, str] = {
     ),
 }
 
-# A video's composition depends only on its shape, by aspect ratio.
+# Without a Start Image, a video's composition depends only on its shape, by aspect ratio.
 VIDEO_SHAPE_NOTES: dict[str, str] = {
     "9:16": (
         "Full-screen vertical. Keep the subject in the middle, away from the top "
@@ -172,6 +172,11 @@ VIDEO_SHAPE_NOTES: dict[str, str] = {
         "Landscape. Keep the subject large and clear, since it is often watched small."
     ),
 }
+
+START_IMAGE_NOTE = (
+    "Animate the provided first frame. Keep everything in it unchanged, "
+    "including any text and the logo."
+)
 
 
 def build_platform_context(
@@ -203,9 +208,17 @@ def _rgb(hex_code: str) -> bytes:
 
 
 def compose_video_prompt(
-    *, user_prompt: str, brand_context: BrandContext | None, aspect_ratio: str
+    *,
+    user_prompt: str,
+    brand_context: BrandContext | None,
+    aspect_ratio: str,
+    with_start_image: bool = False,
 ) -> str:
-    """The prompt for one video: the image prompt's layers, written for motion and sound."""
+    """The prompt for one video: the image prompt's layers, written for motion and sound.
+
+    `with_start_image` is for a video whose request also carries its first frame. That
+    image already has a look, so the prompt leaves out the Brand's style and colors.
+    """
     sections: list[str] = []
 
     # Layer 1: System role, and the rules every video keeps
@@ -228,7 +241,7 @@ def compose_video_prompt(
         lines: list[str] = [f"Brand: {brand_context.name}"]
         if brand_context.tagline:
             lines.append(f'Tagline, as context only: "{brand_context.tagline}"')
-        if brand_context.tone in TONE_STYLE_MAP:
+        if brand_context.tone in TONE_STYLE_MAP and not with_start_image:
             lines.append(f"Visual style: {TONE_STYLE_MAP[brand_context.tone]}")
         if brand_context.tone in TONE_MOTION_MAP:
             lines.append(
@@ -240,7 +253,7 @@ def compose_video_prompt(
                 f"Target audience: {brand_context.audience} "
                 "— the video should resonate with this demographic."
             )
-        if brand_context.colors:
+        if brand_context.colors and not with_start_image:
             # Names, never hex: Omni once painted a hex code onto the scene as text.
             names = dict.fromkeys(_color_name(color) for color in brand_context.colors)
             lines.append(
@@ -255,7 +268,8 @@ def compose_video_prompt(
         sections.append("=== BRAND IDENTITY ===\n" + "\n".join(lines))
 
     # Layer 3: Composition guidance (always present)
-    sections.append(f"=== COMPOSITION ===\n{VIDEO_SHAPE_NOTES[aspect_ratio]}")
+    composition = START_IMAGE_NOTE if with_start_image else VIDEO_SHAPE_NOTES[aspect_ratio]
+    sections.append(f"=== COMPOSITION ===\n{composition}")
 
     # Layer 4, the Logo, is left out: Omni isn't shown the Logo yet.
 

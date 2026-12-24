@@ -257,9 +257,14 @@ def test_logo_none_mode():
 # --- Video prompts ---
 
 
-def _video_prompt(brand_context=None, aspect_ratio="9:16", user_prompt=USER_PROMPT) -> str:
+def _video_prompt(
+    brand_context=None, aspect_ratio="9:16", user_prompt=USER_PROMPT, with_start_image=False
+) -> str:
     return compose_video_prompt(
-        user_prompt=user_prompt, brand_context=brand_context, aspect_ratio=aspect_ratio
+        user_prompt=user_prompt,
+        brand_context=brand_context,
+        aspect_ratio=aspect_ratio,
+        with_start_image=with_start_image,
     )
 
 
@@ -394,3 +399,26 @@ def test_brand_colors_with_the_same_name_are_named_once_in_order():
     context = BrandContext(name="Acme", colors=["#FFFFFF", "#2563EB", "#1D4ED8"])
 
     assert "Brand colors: white, bright blue —" in _video_prompt(context)
+
+
+@pytest.mark.parametrize("aspect_ratio", ["9:16", "16:9"])
+def test_a_video_from_a_start_image_is_composed_by_that_image_not_by_its_shape(aspect_ratio):
+    result = _video_prompt(SAMPLE_BRAND, aspect_ratio=aspect_ratio, with_start_image=True)
+
+    composition = result.split("=== COMPOSITION ===\n")[1].split("\n\n===")[0]
+    assert composition == (
+        "Animate the provided first frame. Keep everything in it unchanged, "
+        "including any text and the logo."
+    )
+    assert result.endswith(f"=== VIDEO REQUEST ===\n{USER_PROMPT}")
+
+
+def test_a_start_image_replaces_the_brands_look_and_keeps_the_rest_of_its_kit():
+    result = _video_prompt(SAMPLE_BRAND, with_start_image=True)
+
+    assert "Visual style" not in result
+    assert "Brand colors" not in result
+    assert "navy blue" not in result
+    assert "Motion and sound, unless the request says otherwise: smooth, controlled" in result
+    assert "Target audience: startup founders aged 25-40" in result
+    assert "cheap, discount, budget" in result
