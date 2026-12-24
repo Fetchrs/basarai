@@ -1,23 +1,30 @@
 import Link from 'next/link'
 import { Notice } from '@/components/ui/notice'
+import { errorLink } from '@/lib/error-link'
+import type { GenerationKind } from '@/types'
 
 interface ErrorMessageProps {
   code: string
   message: string
+  kind: GenerationKind
   brandId: string
 }
 
-export function ErrorMessage({ code, message, brandId }: ErrorMessageProps) {
+export function ErrorMessage({ code, message, kind, brandId }: ErrorMessageProps) {
+  const link = errorLink(code, kind, brandId)
+  const external = link?.href.startsWith('https://')
   return (
     // At the in-progress limit nothing failed: the User only has to wait.
     <Notice variant={code === 'GENERATION_LIMIT_REACHED' ? 'warning' : 'danger'}>
       {message}{' '}
-      {code === 'INVALID_KEY' && (
+      {link && (
         <Link
-          href={`/${brandId}/keys`}
+          href={link.href}
+          target={external ? '_blank' : undefined}
+          rel={external ? 'noreferrer' : undefined}
           className="font-medium underline underline-offset-2"
         >
-          Review your keys
+          {link.label}
         </Link>
       )}
     </Notice>
