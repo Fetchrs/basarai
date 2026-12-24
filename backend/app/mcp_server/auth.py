@@ -36,7 +36,12 @@ from supabase import Client
 from app.config import settings
 from app.core.auth import User, decode_clerk_jwt, resolve_profile
 from app.core.supabase import get_service_client
-from app.services.errors import DomainError, LogoRequiredError, MissingProviderKeyError
+from app.services.errors import (
+    DomainError,
+    LogoRequiredError,
+    MissingProviderKeyError,
+    NoVideoAccessError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -202,6 +207,7 @@ _WEB_APP_ONLY = {
         "Logos can be uploaded only in the Basar web app: ask the User to do it there, "
         "or use the none or prompt Logo Mode."
     ),
+    NoVideoAccessError: "Only the User can do this: ask them to, then try again.",
 }
 
 

@@ -2,10 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiRequest } from '@/lib/api'
+import type { HistoryFilters } from '@/lib/history'
 import type { GenerationHistoryItem, GenerationHistoryPage } from '@/types'
 
 interface UseGenerationHistoryResult {
   items: GenerationHistoryItem[]
+  /** Null until the first page arrives. */
+  counts: GenerationHistoryPage['counts'] | null
   loading: boolean
   loadingMore: boolean
   error: string | null
@@ -13,35 +16,39 @@ interface UseGenerationHistoryResult {
   activeCursor: string | null
   loadMore: () => Promise<string | null>
   refetch: () => void
-  removeItem: (id: string) => void
+  removeItem: (item: GenerationHistoryItem) => void
 }
 
 export function useGenerationHistory(
   brandId: string,
-  provider?: string,
-  status?: string,
+  { provider, status, preset, kind }: HistoryFilters,
   initialCursor?: string,
 ): UseGenerationHistoryResult {
   const [items, setItems] = useState<GenerationHistoryItem[]>([])
+  const [counts, setCounts] = useState<GenerationHistoryPage['counts'] | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [activeCursor, setActiveCursor] = useState<string | null>(initialCursor ?? null)
   const fetchIdRef = useRef(0)
+  // How far the list goes, and for which Brand and filters: `loadPages` changes with those.
+  const shownRef = useRef<{ loadPages: unknown; cursor: string | null } | null>(null)
 
   const requestPage = useCallback(
     async (cursor: string | null) => {
       const params = new URLSearchParams()
       if (provider) params.set('provider', provider)
       if (status) params.set('status', status)
+      if (preset) params.set('platform_preset', preset)
+      if (kind) params.set('kind', kind)
       if (cursor) params.set('cursor', cursor)
 
       const qs = params.toString()
       const endpoint = `/brands/${brandId}/generations${qs ? `?${qs}` : ''}`
       return apiRequest<GenerationHistoryPage>(endpoint)
     },
-    [brandId, provider, status],
+    [brandId, provider, status, preset, kind],
   )
 
   const fetchPage = useCallback(
@@ -60,8 +67,12 @@ export function useGenerationHistory(
         if (fetchIdRef.current !== fetchId) return false
 
         setItems((prev) => (append ? [...prev, ...page.items] : page.items))
+        setCounts(page.counts)
         setNextCursor(page.next_cursor)
-        if (append && cursor) setActiveCursor(cursor)
+        if (append && cursor) {
+          setActiveCursor(cursor)
+          if (shownRef.current) shownRef.current.cursor = cursor
+        }
         return true
       } catch (err) {
         if (fetchIdRef.current !== fetchId) return false
@@ -117,6 +128,7 @@ export function useGenerationHistory(
         }
 
         setItems(loadedItems)
+        setCounts(firstPage.counts)
         setNextCursor(next)
       } catch (err) {
         if (fetchIdRef.current !== fetchId) return
@@ -138,8 +150,12 @@ export function useGenerationHistory(
   }, [activeCursor, loadPages])
 
   useEffect(() => {
-    const id = ++fetchIdRef.current
     const cursorToRestore = initialCursor ?? null
+    const shown = shownRef.current
+    // The address only caught up with "Load more", so the list already goes that far.
+    if (shown?.loadPages === loadPages && shown.cursor === cursorToRestore) return
+    shownRef.current = { loadPages, cursor: cursorToRestore }
+    const id = ++fetchIdRef.current
     setNextCursor(null)
     setActiveCursor(cursorToRestore)
     loadPages(cursorToRestore, id)
@@ -155,12 +171,14 @@ export function useGenerationHistory(
 
   // Optimistically drop a single item (e.g. after a delete) without refetching.
   // Avoids re-walking cursors — which loses already-loaded pages when boundaries shift.
-  const removeItem = useCallback((id: string) => {
+  const removeItem = useCallback(({ id, kind }: GenerationHistoryItem) => {
     setItems((prev) => prev.filter((item) => item.id !== id))
+    setCounts((prev) => prev && { ...prev, [kind]: prev[kind] - 1 })
   }, [])
 
   return {
     items,
+    counts,
     loading,
     loadingMore,
     error,

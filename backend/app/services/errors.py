@@ -57,6 +57,17 @@ class MissingProviderKeyError(DomainError):
         )
 
 
+class NoVideoAccessError(DomainError):
+    """The Brand's Gemini Provider Key is flagged: an earlier video showed it can't make any."""
+
+    def __init__(self):
+        super().__init__(
+            "VIDEO_NOT_AVAILABLE",
+            "This Brand's Gemini key can't make videos. Turn on billing for its project in "
+            "AI Studio. Then click Check again on the Brand's Generate page.",
+        )
+
+
 class GenerationLimitReachedError(DomainError):
     """The User already has as many Generations in progress as they may have at once."""
 

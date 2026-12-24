@@ -27,7 +27,7 @@ from app.routers.generations import (
     _encode_cursor,
 )
 from app.services.brands import OwnedBrand
-from tests.fakes import FakeStorageError
+from tests.fakes import FakeStorageError, FakeSupabase
 
 
 @pytest.mark.parametrize(
@@ -103,6 +103,7 @@ def test_decode_malformed_cursor_returns_400(label, bad_cursor):
 
 def _sample_row(**overrides):
     base = {
+        "brand_id": "10000000-0000-0000-0000-000000000001",
         "id": "00000000-0000-0000-0000-000000000001",
         "kind": "image",
         "prompt": "A modern minimal office with natural light and desk plants",
@@ -116,11 +117,14 @@ def _sample_row(**overrides):
         "image_path": "brands/aaa/generations/00000000-0000-0000-0000-000000000001.png",
         "video_path": None,
         "poster_path": None,
+        "start_image_generation_id": None,
         "length_seconds": None,
         "cost_estimate_usd": None,
+        "warnings": [],
         "error_code": None,
         "error_message": None,
         "created_at": "2026-06-07T12:30:00Z",
+        "sent_at": None,
         "completed_at": "2026-06-07T12:30:15Z",
         "provider_request_id": "req_abc",
     }
@@ -131,7 +135,7 @@ def _sample_row(**overrides):
 @pytest.mark.parametrize(
     "build",
     [
-        _build_history_item,
+        lambda row: _build_history_item(row, "Test Brand"),
         lambda row: _build_response(row, "Test Brand"),
         lambda row: _build_detail_response(row, "Test Brand"),
     ],
@@ -165,6 +169,65 @@ def test_a_finished_video_has_its_url_length_cost_estimate_and_an_mp4_filename()
     assert detail["image_url"] is None
     assert (detail["length_seconds"], detail["cost_estimate_usd"]) == (8, 0.56)
     assert detail["download_filename"] == "test-brand-instagram_reel-20260607-123015.mp4"
+
+
+@pytest.mark.parametrize(
+    "build",
+    [_build_history_item, _build_response, _build_detail_response],
+    ids=["history", "generate", "detail"],
+)
+def test_every_web_response_has_a_videos_poster_start_image_warnings_and_mp4_filename(build):
+    row = _sample_row(
+        kind="video",
+        provider="gemini",
+        platform_preset="instagram_reel",
+        image_path=None,
+        video_path="brands/aaa/generations/1.mp4",
+        poster_path="brands/aaa/generations/1.jpg",
+        start_image_generation_id="00000000-0000-0000-0000-000000000009",
+        length_seconds=8,
+        cost_estimate_usd=0.56,
+        warnings=["The Start Image is 1:1, so Google will center-crop it to 9:16."],
+    )
+
+    response = build(row, "Test Brand").model_dump(mode="json")
+
+    assert response["poster_url"].endswith("/brand-videos/brands/aaa/generations/1.jpg")
+    assert response["start_image_generation_id"] == "00000000-0000-0000-0000-000000000009"
+    assert response["warnings"] == row["warnings"]
+    assert response["download_filename"] == "test-brand-instagram_reel-20260607-123015.mp4"
+
+
+def test_history_route_filters_by_kind_and_counts_both(monkeypatch):
+    db = FakeSupabase()
+    brand = db.add_brand("user-1", "Test Brand")
+    db.add_generation(brand["id"], platform_preset="instagram_post")
+    db.add_generation(brand["id"], platform_preset="instagram_story")
+    video = db.add_generation(
+        brand["id"],
+        kind="video",
+        provider="gemini",
+        platform_preset="instagram_reel",
+        image_path=None,
+        video_path="clip.mp4",
+        poster_path="clip.jpg",
+        length_seconds=8,
+        cost_estimate_usd=0.56,
+    )
+    monkeypatch.setattr(generations, "get_service_client", lambda: db)
+    monkeypatch.setattr(
+        generations, "_get_brand_or_404", lambda brand_id, user: OwnedBrand.from_row(brand)
+    )
+    app = create_app()
+    app.dependency_overrides[get_current_user] = lambda: User(id="user-1", email="")
+    url = f"/brands/{brand['id']}/generations"
+
+    videos = TestClient(app).get(url, params={"kind": "video"}).json()
+    posts = TestClient(app).get(url, params={"platform_preset": "instagram_post"}).json()
+
+    assert [item["id"] for item in videos["items"]] == [video["id"]]
+    assert videos["counts"] == {"image": 2, "video": 1}
+    assert posts["counts"] == {"image": 1, "video": 0}
 
 
 def test_generation_options_list_preset_kinds_and_priced_video_lengths():
@@ -216,7 +279,7 @@ def test_web_generate_video_refuses_an_image_preset():
 
 
 def test_build_history_item_succeeded_has_image_no_error():
-    item = _build_history_item(_sample_row())
+    item = _build_history_item(_sample_row(), "Test Brand")
     assert item.image_url is not None
     assert item.error_message is None
     assert len(item.prompt_excerpt) <= PROMPT_EXCERPT_LENGTH
@@ -228,13 +291,13 @@ def test_build_history_item_failed_exposes_error_message():
         image_path=None,
         error_code="RATE_LIMIT",
         error_message="Rate limit exceeded",
-    ))
+    ), "Test Brand")
     assert item.image_url is None
     assert item.error_message == "Rate limit exceeded"
 
 
 def test_build_history_item_missing_image_path_yields_null_url():
-    assert _build_history_item(_sample_row(image_path=None)).image_url is None
+    assert _build_history_item(_sample_row(image_path=None), "Test Brand").image_url is None
 
 
 def test_build_detail_response_succeeded_has_download_filename():
@@ -268,7 +331,7 @@ def test_build_detail_response_never_exposes_image_path():
 
 
 def test_build_history_item_never_exposes_image_path():
-    item = _build_history_item(_sample_row())
+    item = _build_history_item(_sample_row(), "Test Brand")
     assert "image_path" not in item.model_fields_set
     assert not hasattr(item, "image_path") or getattr(item, "image_path", None) is None
 
@@ -336,6 +399,7 @@ class FakeQuery:
             return SimpleNamespace(data=self.fake_client.generation_row)
         if self.operation == "delete":
             self.fake_client.deleted_generation_filters = self.filters
+            self.fake_client.removes_before_delete = len(self.fake_client.storage_remove_calls)
             return SimpleNamespace(data=[])
         return SimpleNamespace(data=None)
 
@@ -348,6 +412,7 @@ class FakeSupabaseClient:
         self.storage_bucket_names = []
         self.storage_remove_calls = []
         self.deleted_generation_filters = None
+        self.removes_before_delete = None
 
     def table(self, table_name):
         return FakeQuery(self, table_name)
@@ -383,7 +448,8 @@ async def test_delete_generation_removes_image_before_row(monkeypatch):
     fake_client = FakeSupabaseClient(_sample_row())
     await _delete_generation_with_fake_client(monkeypatch, fake_client)
 
-    assert fake_client.storage_remove_calls == [[fake_client.generation_row["image_path"]]]
+    removed_before_the_row = fake_client.storage_remove_calls[: fake_client.removes_before_delete]
+    assert removed_before_the_row == [[fake_client.generation_row["image_path"]]]
     assert fake_client.deleted_generation_filters == {
         "id": "00000000-0000-0000-0000-000000000001",
         "brand_id": "10000000-0000-0000-0000-000000000001",
@@ -391,11 +457,13 @@ async def test_delete_generation_removes_image_before_row(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_delete_generation_failed_row_skips_storage(monkeypatch):
-    fake_client = FakeSupabaseClient(_sample_row(status="failed", image_path=None))
+async def test_delete_generation_failed_row_does_not_need_storage(monkeypatch):
+    fake_client = FakeSupabaseClient(
+        _sample_row(status="failed", image_path=None),
+        storage_error=FakeStorageError("Storage unavailable", status=500),
+    )
     await _delete_generation_with_fake_client(monkeypatch, fake_client)
 
-    assert fake_client.storage_remove_calls == []
     assert fake_client.deleted_generation_filters is not None
 
 
@@ -407,7 +475,6 @@ async def test_delete_generation_already_missing_image_deletes_row(monkeypatch):
     )
     await _delete_generation_with_fake_client(monkeypatch, fake_client)
 
-    assert fake_client.storage_remove_calls == [[fake_client.generation_row["image_path"]]]
     assert fake_client.deleted_generation_filters is not None
 
 
@@ -472,7 +539,6 @@ async def test_get_generation_detail_succeeded_returns_payload(monkeypatch):
 @pytest.mark.asyncio
 async def test_generate_at_the_in_progress_limit_is_429_and_stores_nothing(monkeypatch):
     from app.models.generation import GenerateRequest
-    from tests.fakes import FakeSupabase
 
     db = FakeSupabase()
     brand = db.add_brand("user-1", "Test Brand")

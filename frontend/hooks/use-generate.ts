@@ -12,8 +12,10 @@ import type {
 
 export type GenerateState =
   | { status: 'idle' }
-  | { status: 'submitting' }
-  | { status: 'success'; result: GenerationResponse }
+  /** `unreachable` while a started Generation can't be read; it may still be running. */
+  | { status: 'submitting'; unreachable: boolean }
+  /** `newWarnings` are the ones Basar added after the Generation started. */
+  | { status: 'success'; result: GenerationResponse; newWarnings: string[] }
   | { status: 'error'; code: string; message: string }
 
 /** What each route that starts a Generation takes. */
@@ -45,7 +47,7 @@ export function useGenerate<Route extends keyof RequestBodies>(
   async function generate(body: RequestBodies[Route]) {
     const run = ++runRef.current
     const isCancelled = () => runRef.current !== run
-    setState({ status: 'submitting' })
+    setState({ status: 'submitting', unreachable: false })
     try {
       const started = await apiRequest<GenerationResponse>(
         `/brands/${brandId}/${route}`,
@@ -53,7 +55,11 @@ export function useGenerate<Route extends keyof RequestBodies>(
       )
       const finished = await waitForGeneration(
         () => apiRequest<GenerationDetail>(`/brands/${brandId}/generations/${started.id}`),
-        { isCancelled, intervalMs: pollIntervalMs(started.kind) },
+        {
+          isCancelled,
+          intervalMs: pollIntervalMs(started.kind),
+          onReachable: (reachable) => setState({ status: 'submitting', unreachable: !reachable }),
+        },
       )
       if (finished === null) return
       if (finished.status === 'failed') {
@@ -63,7 +69,8 @@ export function useGenerate<Route extends keyof RequestBodies>(
           message: finished.error_message ?? FALLBACK_MESSAGE,
         })
       } else {
-        setState({ status: 'success', result: finished })
+        const newWarnings = finished.warnings.filter((w) => !started.warnings.includes(w))
+        setState({ status: 'success', result: finished, newWarnings })
       }
     } catch (err) {
       if (isCancelled()) return

@@ -46,6 +46,8 @@ class ProviderKeyResponse(BaseModel):
     is_valid: bool | None = None
     last_validated_at: datetime | None = None
     last_validation_error: str | None = None
+    # When Basar learnt that this key can't make videos; None when it can or is untried.
+    no_video_access_at: datetime | None = None
     created_at: datetime
 
 

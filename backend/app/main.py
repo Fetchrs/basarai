@@ -1,4 +1,7 @@
+import asyncio
+from collections.abc import Callable, Coroutine
 from contextlib import asynccontextmanager
+from typing import Any
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request
@@ -8,18 +11,33 @@ from fastapi.responses import JSONResponse
 from mcp.server.fastmcp import FastMCP
 
 from app.config import settings
+from app.core.supabase import get_service_client
 from app.mcp_server.auth import ClerkOAuthTokenVerifier
 from app.mcp_server.server import build_mcp_server, mount_mcp
 from app.routers import admin, brands, generations, health, keys, kit, me
+from app.services import generations as generation_service
 
 
-def create_app(mcp_server: FastMCP | None = None) -> FastAPI:
+async def _keep_scanning() -> None:
+    await generation_service.keep_scanning_generations(get_service_client())
+
+
+def create_app(
+    mcp_server: FastMCP | None = None,
+    keep_scanning: Callable[[], Coroutine[Any, Any, None]] = _keep_scanning,
+) -> FastAPI:
+    """The API. `keep_scanning` runs in the background while the app does; tests pass their own."""
     mcp_server = mcp_server or build_mcp_server(ClerkOAuthTokenVerifier())
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         async with mcp_server.session_manager.run():
-            yield
+            # In the background, so a slow database does not hold up the health check.
+            scanning = asyncio.create_task(keep_scanning())
+            try:
+                yield
+            finally:
+                scanning.cancel()
 
     app = FastAPI(
         title="Basar AI API",

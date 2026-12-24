@@ -6,15 +6,19 @@ writes return the affected rows, and a unique violation raises postgrest's
 APIError with the constraint name in its message.
 """
 
+import asyncio
 import io
 import re
 import subprocess
 import threading
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import httpx
 from PIL import Image
 from postgrest.exceptions import APIError
 from storage3.exceptions import StorageException
@@ -33,19 +37,20 @@ def ago(**delta) -> str:
     return (datetime.now(UTC) - timedelta(**delta)).isoformat()
 
 
-def png(width: int = 64, height: int = 64) -> bytes:
+def png(width: int = 64, height: int = 64, color: str = "red") -> bytes:
     out = io.BytesIO()
-    Image.new("RGB", (width, height), "red").save(out, format="PNG")
+    Image.new("RGB", (width, height), color).save(out, format="PNG")
     return out.getvalue()
 
 
 @lru_cache
-def mp4(width: int = 64, height: int = 114) -> bytes:
-    """A real one-second clip, made by ffmpeg."""
+def mp4(width: int = 64, height: int = 114, *, sound: bool = False) -> bytes:
+    """A real one-second red clip, made by ffmpeg; with `sound`, it has an AAC track."""
+    tone = ["-f", "lavfi", "-i", "sine=440:d=1", "-c:a", "aac"] if sound else []
     # Fragmented, because a plain MP4 can't be written to a pipe.
     return subprocess.run(
         [
-            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=red:s={width}x{height}:d=1",
+            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=red:s={width}x{height}:d=1", *tone,
             "-c:v", "mpeg4", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1",
         ],
         check=True,
@@ -53,11 +58,41 @@ def mp4(width: int = 64, height: int = 114) -> bytes:
     ).stdout
 
 
+class FakeClock:
+    """A clock that stands still until something sleeps on it, which takes no real time."""
+
+    def __init__(self):
+        self._now = datetime.now(UTC)
+        self._deadlines: list[datetime] = []
+
+    def now(self) -> datetime:
+        return self._now
+
+    async def sleep(self, seconds: float) -> None:
+        wakes_at = self._now + timedelta(seconds=seconds)
+        # Like asyncio.timeout, the first deadline to pass cuts the sleep short.
+        if self._deadlines and min(self._deadlines) < wakes_at:
+            self._now = min(self._deadlines)
+            raise TimeoutError
+        self._now = wakes_at
+
+    @asynccontextmanager
+    async def timeout(self, seconds: float):
+        deadline = self._now + timedelta(seconds=seconds)
+        self._deadlines.append(deadline)
+        try:
+            yield
+        finally:
+            self._deadlines.remove(deadline)
+
+
 class FakeOmni:
     """Stands in for GeminiOmni: each `create` plays the next script, in order.
 
     A script is what `get` answers on each poll, the last answer repeating; an
-    exception in it is raised. `create_error` makes `create` fail instead.
+    exception in it is raised. `create_error` makes `create` fail instead, and
+    `logo_error` only when it is shown a Logo. As at Google, only the key that
+    created an interaction can use it.
     """
 
     def __init__(
@@ -65,24 +100,44 @@ class FakeOmni:
         *scripts: list[Interaction | ProviderError],
         clip: bytes = b"",
         create_error: ProviderError | None = None,
+        logo_error: ProviderError | None = None,
     ):
         self.clip = clip
         self.create_error = create_error
+        self.logo_error = logo_error
+        self.cancel_error: ProviderError | None = None
         self.requests: list[dict] = []
         self._waiting = list(scripts)
         self._running: dict[str, list[Interaction | ProviderError]] = {}
+        self._keys: dict[str, str] = {}
         # Called with the interaction id on every poll, so a test can look in between.
         self.on_get = lambda _interaction_id: None
+        # Awaited while `create` runs, so a test can make it slow or act meanwhile.
+        self.on_create = AsyncMock()
+        # Called with the interaction id on every download, and may raise to fail it.
+        self.on_download = lambda _interaction_id: None
+        # Called with the interaction id on every cancel, failed ones included.
+        self.on_cancel = lambda _interaction_id: None
+        self.cancel_requests: list[str] = []
 
     async def create(self, **request) -> str:
         self.requests.append(request)
+        await self.on_create()
+        if self.logo_error is not None and request["logo"] is not None:
+            raise self.logo_error
         if self.create_error is not None:
             raise self.create_error
         interaction_id = f"int_{len(self.requests)}"
         self._running[interaction_id] = list(self._waiting.pop(0))
+        self._keys[interaction_id] = request["api_key"]
         return interaction_id
 
+    def _check_key(self, api_key: str, interaction_id: str) -> None:
+        if api_key != self._keys[interaction_id]:
+            raise ProviderError("INVALID_KEY", "Your provider key was rejected.")
+
     async def get(self, *, api_key: str, interaction_id: str) -> Interaction:
+        self._check_key(api_key, interaction_id)
         self.on_get(interaction_id)
         script = self._running[interaction_id]
         answer = script.pop(0) if len(script) > 1 else script[0]
@@ -90,8 +145,34 @@ class FakeOmni:
             raise answer
         return answer
 
+    async def cancel(self, *, api_key: str, interaction_id: str) -> None:
+        self._check_key(api_key, interaction_id)
+        self.cancel_requests.append(interaction_id)
+        self.on_cancel(interaction_id)
+        if self.cancel_error is not None:
+            raise self.cancel_error
+        cancelled = ProviderError("PROVIDER_SERVER_ERROR", "The interaction was cancelled.")
+        self._running[interaction_id] = [Interaction("failed", cancelled)]
+
     async def download(self, *, api_key: str, interaction_id: str) -> bytes:
+        self._check_key(api_key, interaction_id)
+        self.on_download(interaction_id)
         return self.clip
+
+
+class Restart(BaseException):
+    """The process ends here: no `except Exception` gets to clean up."""
+
+
+def fail_next_call(db: "FakeSupabase", op: str, name: str) -> None:
+    """Fail the next such database or storage call, like one on a dropped connection."""
+
+    def refuse(called_op, called_name):
+        if (called_op, called_name) == (op, name):
+            db.on_call = lambda _op, _name: None
+            raise httpx.ReadError("Connection reset by peer")
+
+    db.on_call = refuse
 
 
 def provider_returning(image: bytes):
@@ -133,6 +214,7 @@ _COLUMN_DEFAULTS = {
         "kind": "image",
         "warnings": [],
     },
+    "provider_keys": {"last_used_at": None, "no_video_access_at": None},
 }
 
 
@@ -166,6 +248,17 @@ class FakeBackground:
             await self.queued.pop(0)
 
 
+def finish_during_delete(db: "FakeSupabase", background: FakeBackground) -> None:
+    """Run `background` when a Generation is about to go, itself or with its Brand."""
+
+    def finish(op, name):
+        if op == "delete" and name in ("generations", "brands"):
+            db.on_call = lambda _op, _name: None
+            asyncio.run(background.run_all())
+
+    db.on_call = finish
+
+
 class FakeStorageError(StorageException):
     def __init__(self, message: str, status: int = 500, code: str = "StorageError"):
         super().__init__(message)
@@ -179,21 +272,37 @@ class _Bucket:
         self.store = store
         self.files = store.buckets[name]
 
-    def upload(self, path, data, _options=None):
+    def upload(self, path, data, options=None):
         self.store.note_call()
+        self.store.on_call("upload", path)
         if self.store.refused_upload and path.endswith(self.store.refused_upload):
-            raise FakeStorageError("Storage unavailable")
+            raise self.store.upload_error
+        if path in self.files and (options or {}).get("upsert") != "true":
+            raise FakeStorageError("The resource already exists", status=409, code="Duplicate")
         self.files[path] = data
         return SimpleNamespace(path=path)
 
     def download(self, path):
         self.store.note_call()
+        self.store.on_call("download", path)
         if path not in self.files:
             raise FakeStorageError("Object not found", status=404, code="NotFound")
         return self.files[path]
 
+    def list(self, path=None, options=None):
+        self.store.note_call()
+        self.store.on_call("list", path)
+        options = {"limit": 100, "offset": 0, "search": "", **(options or {})}
+        prefix = f"{path}/{options['search']}"
+        names = sorted(
+            name.removeprefix(f"{path}/") for name in self.files if name.startswith(prefix)
+        )
+        start = options["offset"]
+        return [{"name": name} for name in names[start : start + options["limit"]]]
+
     def remove(self, paths):
         self.store.note_call()
+        self.store.on_call("remove", paths)
         if self.store.storage_error is not None:
             raise self.store.storage_error
         removed = [p for p in paths if p in self.files]
@@ -221,9 +330,13 @@ class _Query:
         self.orders = []
         self.limit_n = None
         self.single_mode = None
+        self.counted = False
+        self.head = False
 
-    def select(self, _columns="*"):
-        self.op = "select"
+    def select(self, _columns="*", count=None, head=False):
+        if count not in (None, "exact"):
+            raise NotImplementedError(count)
+        self.op, self.counted, self.head = "select", count == "exact", head
         return self
 
     def insert(self, payload):
@@ -249,6 +362,12 @@ class _Query:
     def in_(self, key, values):
         allowed = list(values)
         self.filters.append(lambda row: row.get(key) in allowed)
+        return self
+
+    def is_(self, key, value):
+        if value != "null":
+            raise NotImplementedError(value)
+        self.filters.append(lambda row: row.get(key) is None)
         return self
 
     def lt(self, key, value):
@@ -286,6 +405,7 @@ class _Query:
         return [r for r in self.store.rows(self.table) if all(f(r) for f in self.filters)]
 
     def execute(self):
+        self.store.on_call(self.op, self.table)
         rows = getattr(self, f"_{self.op}")()
         if self.single_mode == "maybe":
             return SimpleNamespace(data=rows[0]) if rows else None
@@ -293,7 +413,9 @@ class _Query:
             if len(rows) != 1:
                 raise APIError({"message": "JSON object requested, multiple (or no) rows returned", "code": "PGRST116"})
             return SimpleNamespace(data=rows[0])
-        return SimpleNamespace(data=rows)
+        # The count is of every matching row, whatever the limit.
+        count = len(self._matching()) if self.counted else None
+        return SimpleNamespace(data=[] if self.head else rows, count=count)
 
     def _select(self):
         rows = [dict(r) for r in self._matching()]
@@ -335,6 +457,11 @@ class _Query:
     def _delete(self):
         doomed = self._matching()
         self.store.tables[self.table] = [r for r in self.store.rows(self.table) if r not in doomed]
+        if self.table == "brands":
+            # Every table with a brand_id has a foreign key that cascades.
+            brand_ids = {row["id"] for row in doomed}
+            for name, rows in self.store.tables.items():
+                self.store.tables[name] = [r for r in rows if r.get("brand_id") not in brand_ids]
         return [dict(r) for r in doomed]
 
 
@@ -343,14 +470,22 @@ class _Rpc:
         self.store, self.fn, self.params = store, fn, params
 
     def execute(self):
+        self.store.on_call("rpc", self.fn)
         if self.fn == "read_vault_secret":
             return SimpleNamespace(data=self.store.secrets.get(self.params["secret_id"]))
+        if self.fn == "insert_vault_secret":
+            secret_id = str(uuid4())
+            self.store.secrets[secret_id] = self.params["secret"]
+            return SimpleNamespace(data=secret_id)
+        if self.fn == "delete_vault_secret":
+            self.store.secrets.pop(self.params["secret_id"], None)
+            return SimpleNamespace(data=None)
         if self.fn == "insert_pending_generation":
             return SimpleNamespace(data=self._insert_pending_generation())
         raise NotImplementedError(self.fn)
 
     def _insert_pending_generation(self) -> list[dict]:
-        """Mirrors supabase/migrations/00019: count and insert under a per-owner lock."""
+        """Mirrors supabase/migrations/00021: count and insert under a per-owner lock."""
         p = self.params
         brand = next((b for b in self.store.rows("brands") if b["id"] == p["p_brand_id"]), None)
         if brand is None:
@@ -362,7 +497,11 @@ class _Rpc:
                 g for g in self.store.rows("generations")
                 if g["brand_id"] in owned
                 and g["status"] in ("pending", "processing")
-                and not _earlier(g["created_at"], p["p_stuck_before"])
+                and not (
+                    _earlier(g["sent_at"] or g["created_at"], p["p_video_expired_before"])
+                    if g["kind"] == "video"
+                    else _earlier(g["created_at"], p["p_stuck_before"])
+                )
             ]
             if len(in_progress) >= p["p_limit"]:
                 return []
@@ -372,6 +511,8 @@ class _Rpc:
                 "kind": p["p_kind"],
                 "length_seconds": p["p_length_seconds"],
                 "cost_estimate_usd": p["p_cost_estimate_usd"],
+                "start_image_generation_id": p["p_start_image_generation_id"],
+                "warnings": p["p_warnings"],
                 "brand_id": p["p_brand_id"],
                 "prompt": p["p_prompt"],
                 "provider": p["p_provider"],
@@ -399,11 +540,15 @@ class FakeSupabase:
         }
         self.secrets: dict[str, str] = {}
         self.storage_error: Exception | None = None
-        # Uploads to a path with this ending fail.
+        # Uploads to a path with this ending raise `upload_error`.
         self.refused_upload: str | None = None
+        self.upload_error: BaseException = FakeStorageError("Storage unavailable")
         self.storage = _Storage(self)
         self._owner_locks: dict[str, threading.Lock] = {}
         self._owner_locks_guard = threading.Lock()
+        # Called before every database and storage call with what it does ("select", "rpc",
+        # "download", ...) and the table, function or path it is for. It may raise to fail it.
+        self.on_call = lambda _op, _name: None
         # Threads that made database or storage calls; the event loop's must never be one.
         self.calling_threads: set[int] = set()
 
@@ -486,12 +631,13 @@ class FakeSupabase:
         secret_id = str(uuid4())
         self.secrets[secret_id] = secret
         row = {
+            **_COLUMN_DEFAULTS["provider_keys"],
             "id": str(uuid4()),
             "brand_id": brand_id,
             "provider": provider,
             "is_active": True,
             "vault_secret_id": secret_id,
-            "last_used_at": None,
+            "created_at": _now(),
         }
         self.rows("provider_keys").append(row)
         return dict(row)

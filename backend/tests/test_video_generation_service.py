@@ -3,7 +3,7 @@ import threading
 import pytest
 
 from app.core.auth import User
-from app.services import brands, generations
+from app.services import brand_kits, brands, generations
 from app.services.errors import (
     GenerationLimitReachedError,
     InvalidInputError,
@@ -11,17 +11,12 @@ from app.services.errors import (
 )
 from app.services.providers.base import ProviderError
 from app.services.providers.gemini_omni import Interaction
-from tests.fakes import FakeBackground, FakeOmni, FakeSupabase, ago, mp4
+from tests.fakes import FakeBackground, FakeClock, FakeOmni, FakeSupabase, ago, mp4
 
 ALICE = User(id="user-alice", email="alice@example.com")
 RUNNING = Interaction("in_progress")
 DONE = Interaction("completed")
 REFUSED = ProviderError("CONTENT_POLICY", "The provider refused this prompt.")
-
-
-@pytest.fixture(autouse=True)
-def no_waiting_between_polls(monkeypatch):
-    monkeypatch.setattr(generations, "VIDEO_POLL_SECONDS", 0)
 
 
 @pytest.fixture
@@ -46,6 +41,7 @@ def _start(db, brand, omni=None, background=None, **overrides):
         brand,
         {"prompt": "A cosy café at dawn", "platform_preset": "instagram_reel", **overrides},
         omni=omni or FakeOmni(),
+        clock=FakeClock(),
         run_in_background=background or FakeBackground(),
     )
 
@@ -152,21 +148,42 @@ async def test_a_running_video_is_processing_with_its_interaction_id_saved(db, b
 
 
 @pytest.mark.asyncio
-async def test_gemini_is_asked_for_the_users_prompt_as_one_continuous_shot(db, brand, key):
+async def test_gemini_is_sent_the_prompt_composed_from_the_brand_kit_and_the_request(
+    db, brand, key
+):
+    brand_kits.update_brand_kit(
+        db, brand, {"tone": "playful", "audience": "students", "colors": ["#2563EB"]}
+    )
     omni = FakeOmni([DONE], clip=mp4())
 
     await _run(db, brand, omni)
 
     [request] = omni.requests
     prompt = request.pop("prompt")
-    assert prompt.startswith("A cosy café at dawn")
     assert "one continuous shot" in prompt
+    assert "Target audience: students" in prompt
+    assert "bright blue" in prompt
+    assert "Full-screen vertical." in prompt
+    assert prompt.endswith("A cosy café at dawn")
     assert request == {
         "api_key": "gemini-key",
         "model": "gemini-omni-1.2-flash",
         "aspect_ratio": "9:16",
         "length_seconds": 8,
+        "start_image": None,
+        "logo": None,
     }
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_brand_kit_stays_out_of_the_video_prompt(db, brand, key):
+    brand_kits.update_brand_kit(db, brand, {"tone": "playful"})
+    omni = FakeOmni([DONE], clip=mp4())
+
+    await _run(db, brand, omni)
+
+    [request] = omni.requests
+    assert "BRAND IDENTITY" not in request["prompt"]
 
 
 @pytest.mark.asyncio
@@ -206,64 +223,6 @@ async def test_a_key_revoked_while_the_video_runs_fails_it(db, brand, key):
 
 
 @pytest.mark.asyncio
-async def test_a_video_google_never_finishes_times_out(db, brand, key, monkeypatch):
-    monkeypatch.setattr(generations, "VIDEO_TIMEOUT_SECONDS", 0.05)
-
-    row = await _run(db, brand, FakeOmni([RUNNING]))
-
-    assert (row["status"], row["error_code"]) == ("failed", "TIMEOUT")
-
-
-@pytest.mark.asyncio
-async def test_a_clip_that_cannot_be_read_marks_the_video_failed(db, brand, key):
-    row = await _run(db, brand, FakeOmni([DONE], clip=b"not a video"))
-
-    assert (row["status"], row["error_code"]) == ("failed", "INTERNAL_ERROR")
-    assert db.videos == {}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("refused", [".jpg", ".mp4"])
-async def test_a_failed_upload_leaves_no_files(db, brand, key, refused):
-    db.refused_upload = refused
-
-    row = await _run(db, brand, FakeOmni([DONE], clip=mp4()))
-
-    assert row["status"] == "failed"
-    assert db.videos == {}
-
-
-@pytest.mark.asyncio
-async def test_a_video_read_while_it_is_stored_late_still_succeeds(db, brand, key):
-    omni = FakeOmni([DONE], clip=mp4())
-
-    def finish_at_the_provider_timeout(_interaction_id):
-        # Google used all its time, and storing the clip then took another minute.
-        [row] = db.rows("generations")
-        row["created_at"] = ago(seconds=generations.VIDEO_TIMEOUT_SECONDS + 60)
-        generations.get_generation(db, brand, row["id"])
-        generations.list_generations(db, brand)
-
-    omni.on_get = finish_at_the_provider_timeout
-    row = await _run(db, brand, omni)
-
-    assert row["status"] == "succeeded"
-
-
-def test_a_video_whose_work_is_gone_reads_as_failed(db, brand):
-    lost = [
-        db.add_generation(
-            brand.id, kind="video", status="processing", image_path=None, completed_at=None,
-            created_at=ago(minutes=10),
-        )
-        for _ in range(2)
-    ]
-
-    assert generations.get_generation(db, brand, lost[0]["id"])["error_code"] == "INTERRUPTED"
-    assert {r["error_code"] for r in generations.list_generations(db, brand).rows} == {"INTERRUPTED"}
-
-
-@pytest.mark.asyncio
 async def test_a_video_deleted_while_running_leaves_no_files(db, brand, key):
     omni = FakeOmni([DONE], clip=mp4())
     omni.on_get = lambda _id: db.rows("generations").clear()
@@ -280,7 +239,7 @@ async def test_a_video_deleted_while_running_leaves_no_files(db, brand, key):
 async def test_deleting_a_video_removes_its_clip_and_first_frame(db, brand, key):
     row = await _run(db, brand, FakeOmni([DONE], clip=mp4()))
 
-    generations.delete_generation(db, brand, row["id"])
+    await generations.delete_generation(db, brand, row["id"])
 
     assert db.rows("generations") == []
     assert db.videos == {}

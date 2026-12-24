@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { ApiError } from './api'
 import { pollIntervalMs, waitForGeneration } from './generation-poll'
 import type { GenerationStatus } from '@/types'
 
@@ -66,20 +67,46 @@ describe('waitForGeneration', () => {
     expect(read).toHaveBeenCalledTimes(1)
   })
 
-  it('rides out a few failed reads', async () => {
+  it('keeps reading for as long as Basar cannot be reached, and says when that changes', async () => {
+    const onReachable = vi.fn()
+    const outage = Array.from({ length: 200 }, () => new TypeError('Failed to fetch'))
     const read = reads(
-      new Error('network'),
-      new Error('network'),
+      { id: 'g1', status: 'processing' },
+      ...outage,
+      { id: 'g1', status: 'processing' },
       { id: 'g1', status: 'succeeded' },
     )
+
+    const result = await waitForGeneration(read, { sleep: noWait, onReachable })
+
+    expect(result).toEqual({ id: 'g1', status: 'succeeded' })
+    expect(onReachable.mock.calls).toEqual([[false], [true]])
+  })
+
+  it.each([
+    ['a server error', new ApiError('Internal Server Error', 'UNKNOWN')],
+    ["a proxy's own 404", new ApiError('Not Found', 'UNKNOWN')],
+    ['an expired session', new ApiError('Unauthorized', 'UNAUTHORIZED')],
+  ])('does not take %s for the end of the Generation', async (_name, error) => {
+    const read = reads(error, error, error, error, { id: 'g1', status: 'succeeded' })
 
     expect(await waitForGeneration(read, { sleep: noWait })).toEqual({ id: 'g1', status: 'succeeded' })
   })
 
-  it('gives up after repeated failed reads', async () => {
-    const read = reads(new Error('one'), new Error('two'), new Error('three'))
+  it('says nothing about a failed read once cancelled', async () => {
+    let cancelled = false
+    const onReachable = vi.fn()
+    const read = vi.fn(async (): Promise<Row> => {
+      cancelled = true
+      throw new TypeError('Failed to fetch')
+    })
 
-    await expect(waitForGeneration(read, { sleep: noWait })).rejects.toThrow('three')
+    const result = await waitForGeneration(read, {
+      sleep: noWait, onReachable, isCancelled: () => cancelled,
+    })
+
+    expect(result).toBeNull()
+    expect(onReachable).not.toHaveBeenCalled()
   })
 
   it('reports every read, so a caller can show the Generation while it runs', async () => {
@@ -99,13 +126,14 @@ describe('waitForGeneration', () => {
     ])
   })
 
-  it('stops at once on an error not worth retrying, such as a deleted Generation', async () => {
-    const gone = new Error('Generation not found')
-    const read = reads(gone)
+  it.each(['GENERATION_NOT_FOUND', 'BRAND_NOT_FOUND'])(
+    'stops at once when Basar answers %s',
+    async (code) => {
+      const gone = new ApiError('Not found', code)
+      const read = reads(gone)
 
-    await expect(
-      waitForGeneration(read, { sleep: noWait, isPermanent: (err) => err === gone }),
-    ).rejects.toBe(gone)
-    expect(read).toHaveBeenCalledTimes(1)
-  })
+      await expect(waitForGeneration(read, { sleep: noWait })).rejects.toBe(gone)
+      expect(read).toHaveBeenCalledTimes(1)
+    },
+  )
 })

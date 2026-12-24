@@ -1,8 +1,11 @@
 import io
 import subprocess
 import tempfile
+from pathlib import Path
 
 from PIL import Image
+
+from app.services.watermark import fit_logo
 
 FFMPEG_TIMEOUT_SECONDS = 60
 
@@ -53,3 +56,30 @@ def first_frame_jpeg(video_bytes: bytes) -> bytes:
             capture_output=True,
             timeout=FFMPEG_TIMEOUT_SECONDS,
         ).stdout
+
+
+def stamp_logo(video_bytes: bytes, logo_bytes: bytes) -> bytes:
+    """The video with the Logo stamped on every frame, as `apply_watermark` does for images.
+
+    The picture is encoded again; the sound is copied as it is.
+    """
+    frame_size = Image.open(io.BytesIO(first_frame_jpeg(video_bytes))).size
+    logo, (x, y) = fit_logo(logo_bytes, frame_size)
+    with tempfile.TemporaryDirectory() as folder:
+        clip, stamp, stamped = (Path(folder, name) for name in ("in.mp4", "logo.png", "out.mp4"))
+        clip.write_bytes(video_bytes)
+        logo.save(stamp)
+        subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-i", str(clip), "-i", str(stamp),
+                "-filter_complex", f"[0:v][1:v]overlay={x}:{y}[v]",
+                "-map", "[v]", "-map", "0:a?", "-c:a", "copy",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                # The index goes first, so a browser can start playing before it has it all.
+                "-movflags", "+faststart", str(stamped),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=FFMPEG_TIMEOUT_SECONDS,
+        )
+        return stamped.read_bytes()

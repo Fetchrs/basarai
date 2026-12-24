@@ -117,7 +117,17 @@ Graceful shutdown completes within 10 seconds. Both services receive termination
 
 ## Bunny Magic Deployment
 
-### 1. Push to Container Registry
+Deploy in this order, for the first release and every later one. A new image can need tables and columns that only its migrations add.
+
+### 1. Apply the Migrations
+
+```bash
+supabase db push
+```
+
+This needs the linked Supabase CLI from the README's Quick Start.
+
+### 2. Push to Container Registry
 
 ```bash
 # Tag for your registry
@@ -127,7 +137,7 @@ docker tag basarai:latest your-registry.com/basarai:latest
 docker push your-registry.com/basarai:latest
 ```
 
-### 2. Configure on Bunny Magic
+### 3. Configure and Deploy on Bunny Magic
 
 1. Create a new container deployment
 2. Set the image reference to your pushed image

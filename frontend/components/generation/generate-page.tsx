@@ -4,16 +4,22 @@ import { useState } from 'react'
 import { GeneratorForm } from '@/components/generation/generator-form'
 import { VideoForm } from '@/components/generation/video-form'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import type { GenerationKind } from '@/types'
+import type { StartImage } from '@/lib/start-image'
+import type { GenerationKind, VideoLengthChoice } from '@/types'
 
 interface GeneratePageProps {
   brandId: string
   brandName: string
   brandHasLogo: boolean
+  videoLengths: VideoLengthChoice[]
+  /** Chosen on the image's page: opens on Video, to start from this image. */
+  startImage: StartImage | null
 }
 
-export function GeneratePage({ brandId, brandName, brandHasLogo }: GeneratePageProps) {
-  const [kind, setKind] = useState<GenerationKind>('image')
+export function GeneratePage({
+  brandId, brandName, brandHasLogo, videoLengths, startImage,
+}: GeneratePageProps) {
+  const [kind, setKind] = useState<GenerationKind>(startImage ? 'video' : 'image')
 
   return (
     <div className="flex flex-col gap-4">
@@ -32,7 +38,13 @@ export function GeneratePage({ brandId, brandName, brandHasLogo }: GeneratePageP
         <GeneratorForm brandId={brandId} brandName={brandName} brandHasLogo={brandHasLogo} />
       </div>
       <div hidden={kind !== 'video'}>
-        <VideoForm brandId={brandId} />
+        <VideoForm
+          brandId={brandId}
+          brandHasLogo={brandHasLogo}
+          lengths={videoLengths}
+          initialStartImage={startImage}
+          shown={kind === 'video'}
+        />
       </div>
     </div>
   )

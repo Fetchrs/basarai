@@ -1,7 +1,7 @@
 'use client'
 
 import type { Provider } from '@/types'
-import type { ActiveKeys } from '@/hooks/use-active-keys'
+import type { ActiveKeys } from '@/lib/active-keys'
 import { NoKeyNotice } from '@/components/generation/no-key-notice'
 import { Eyebrow } from '@/components/ui/eyebrow'
 import { SegmentedControl } from '@/components/ui/segmented-control'

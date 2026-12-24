@@ -1,6 +1,6 @@
 # Basar AI
 
-Multi-brand social image generator. Built with Next.js 14, FastAPI, and Supabase.
+Multi-brand generator of social images and videos. Built with Next.js 14, FastAPI, and Supabase.
 
 ## Quick Start (Docker)
 
