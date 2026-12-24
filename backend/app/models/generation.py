@@ -116,11 +116,15 @@ class GenerateRequest(_PromptedRequest):
     logo_mode: LogoModeEnum = LogoModeEnum.none
 
 
+VideoLengthSeconds = Literal[4, 8, 12]
+DEFAULT_VIDEO_LENGTH_SECONDS: VideoLengthSeconds = 8
+
+
 class GenerateVideoRequest(_PromptedRequest):
     """A video is always made by Gemini."""
 
     platform_preset: VideoPresetEnum
-    length_seconds: Literal[4, 8, 12] = 8
+    length_seconds: VideoLengthSeconds = DEFAULT_VIDEO_LENGTH_SECONDS
     logo_mode: LogoModeEnum = LogoModeEnum.none
     start_image_generation_id: UUID | None = Field(
         default=None,

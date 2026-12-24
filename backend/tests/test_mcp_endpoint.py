@@ -185,6 +185,7 @@ async def test_tool_list_is_the_v1_tool_set(db):
         "update_brand_kit",
         "list_generation_options",
         "generate_image",
+        "generate_video",
         "get_generation",
         "list_generations",
         "delete_generation",

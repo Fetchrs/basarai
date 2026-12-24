@@ -1052,6 +1052,11 @@ def read_image(client: Client, row: dict) -> bytes:
     return client.storage.from_(settings.STORAGE_BUCKET).download(row["image_path"])
 
 
+def read_first_frame(client: Client, row: dict) -> bytes:
+    """The stored first frame of a succeeded video, a JPEG."""
+    return client.storage.from_(settings.VIDEO_STORAGE_BUCKET).download(row["poster_path"])
+
+
 def fail_stuck_generations(client: Client, brand: OwnedBrand) -> None:
     """Mark the Brand's Generations that have no work left behind them as failed."""
     in_progress = (
