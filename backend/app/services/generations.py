@@ -19,7 +19,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Itera
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from itertools import batched
+from itertools import batched, count
 from math import gcd
 from mimetypes import guess_type
 from typing import Any
@@ -126,6 +126,7 @@ STUCK_ERROR_MESSAGES = {
 }
 # What Supabase Storage takes in one request.
 _MOST_FILES_REMOVED_AT_ONCE = 1000
+_MOST_FILES_LISTED_AT_ONCE = 1000
 # How many Generations one User may have in progress at once, across all their Brands.
 IN_PROGRESS_LIMIT = 3
 
@@ -187,6 +188,8 @@ class VideoRun:
     logo: InlineImage | None = field(repr=False)
     omni: GeminiOmni
     clock: Clock
+    # Names this run's files, so another poller on the same video can't overwrite them.
+    id: str = field(default_factory=lambda: uuid4().hex)
 
 
 _omni = GeminiOmni()
@@ -909,7 +912,7 @@ def _store_image(
     if _stamps_logo(row):
         image_bytes = apply_watermark(image_bytes, bucket.download(brand.logo_path))
 
-    [image_path] = _files_of(row)
+    image_path = _image_path(row)
     bucket.upload(image_path, image_bytes, {"content-type": "image/png", "upsert": "false"})
 
     finished = _finish(
@@ -927,7 +930,8 @@ def _store_image(
 def _store_video(run: VideoRun, video: bytes) -> None:
     """Stamp the Logo if the Logo Mode asks for it, store the clip and its first frame, finish."""
     client, row = run.client, run.row
-    video_path, poster_path = _files_of(row)
+    name = f"{_folder_of(row)}/{row['id']}.{run.id}"
+    video_path, poster_path = f"{name}.mp4", f"{name}.jpg"
     result = {"video_path": video_path, "poster_path": poster_path}
     if _stamps_logo(row):
         if run.logo is None:
@@ -936,47 +940,73 @@ def _store_video(run: VideoRun, video: bytes) -> None:
         else:
             video = stamp_logo(video, run.logo.data)
     poster = first_frame_jpeg(video)
-    # Another poller may have finished it meanwhile, with a Logo this one doesn't have.
-    if _status_of(client, row) == _PROCESSING:
+    # Another poller may have finished it meanwhile.
+    current = _files_and_status_of(client, row)
+    if current is not None and current["status"] == _PROCESSING:
         bucket = client.storage.from_(settings.VIDEO_STORAGE_BUCKET)
-        # Upserts, because an earlier try or another poller may have stored the same files.
+        # Upserts, because an earlier try may have stored the same files.
         bucket.upload(poster_path, poster, {"content-type": "image/jpeg", "upsert": "true"})
         bucket.upload(video_path, video, {"content-type": "video/mp4", "upsert": "true"})
-        if _finish(client, run.brand, row, run.active_key, result, run.clock.now()):
-            return
+        _finish(client, run.brand, row, run.active_key, result, run.clock.now())
     _remove_unused_files(client, row)
 
 
-def _files_of(row: dict) -> tuple[str, ...]:
-    """Where a Generation's files go in Storage: the image, or the clip and its first frame."""
-    name = f"brands/{row['brand_id']}/generations/{row['id']}"
-    if row["kind"] == GenerationKindEnum.video.value:
-        return f"{name}.mp4", f"{name}.jpg"
-    return (f"{name}.png",)
+def _folder_of(row: dict) -> str:
+    return f"brands/{row['brand_id']}/generations"
+
+
+def _image_path(row: dict) -> str:
+    return f"{_folder_of(row)}/{row['id']}.png"
+
+
+def _uploaded_video_files(client: Client, rows: list[dict]) -> list[str]:
+    """The paths of all files in Storage for these videos of one Brand, whichever run made them."""
+    folder, ids = _folder_of(rows[0]), {row["id"] for row in rows}
+    search = rows[0]["id"] if len(rows) == 1 else ""
+    bucket = client.storage.from_(settings.VIDEO_STORAGE_BUCKET)
+    paths: list[str] = []
+    for offset in count(step=_MOST_FILES_LISTED_AT_ONCE):
+        page = bucket.list(
+            folder, {"limit": _MOST_FILES_LISTED_AT_ONCE, "offset": offset, "search": search}
+        )
+        names = [file["name"] for file in page]
+        paths += [f"{folder}/{name}" for name in names if name.partition(".")[0] in ids]
+        if len(page) < _MOST_FILES_LISTED_AT_ONCE:
+            break
+    return paths
 
 
 def _remove_unused_files(client: Client, row: dict) -> None:
-    """Remove the files of a video that is no longer processing, best effort.
+    """Remove the files of a video that its row doesn't name, best effort.
 
-    They stay when it succeeded: another poller finished it, with these same files.
+    They come from a run that stopped halfway, or that another poller was faster than.
+    A video that is still processing keeps them all: another poller may be about to finish it.
     """
     try:
-        if _status_of(client, row) == _SUCCEEDED:
+        current = _files_and_status_of(client, row)
+        if current is not None and current["status"] == _PROCESSING:
             return
-        client.storage.from_(settings.VIDEO_STORAGE_BUCKET).remove(list(_files_of(row)))
+        named = {current["video_path"], current["poster_path"]} if current else set()
+        unused = [path for path in _uploaded_video_files(client, [row]) if path not in named]
+        if unused:
+            client.storage.from_(settings.VIDEO_STORAGE_BUCKET).remove(unused)
     except Exception:
         logger.warning(
-            "could not remove files of an unfinished video generation_id=%s",
+            "could not remove unused files of a video generation_id=%s",
             row["id"], exc_info=True,
         )
 
 
-def _status_of(client: Client, row: dict) -> str | None:
-    """The Generation's status now, or None when it was deleted."""
+def _files_and_status_of(client: Client, row: dict) -> dict | None:
+    """The status and file paths a video has now, or None when it was deleted."""
     current = (
-        client.table("generations").select("status").eq("id", row["id"]).maybe_single().execute()
+        client.table("generations")
+        .select("status, video_path, poster_path")
+        .eq("id", row["id"])
+        .maybe_single()
+        .execute()
     )
-    return current.data["status"] if current is not None else None
+    return current.data if current is not None else None
 
 
 def _finish(
@@ -1266,15 +1296,26 @@ def _delete_rows_and_files(client: Client, brand: OwnedBrand) -> list[dict]:
 
 
 def _remove_files(client: Client, rows: list[dict]) -> None:
-    """Remove every file these Generations can have, best effort.
+    """Remove every file these Generations of one Brand can have, best effort.
 
     That includes the ones their rows don't name: work on a Generation stores its files
     before it says so on the row.
     """
     paths_by_bucket: dict[str, set[str]] = {}
+    videos = []
     for row in rows:
         bucket, named = stored_files(row)
-        paths_by_bucket.setdefault(bucket, set()).update(named, _files_of(row))
+        paths_by_bucket.setdefault(bucket, set()).update(named)
+        if row["kind"] == GenerationKindEnum.video.value:
+            videos.append(row)
+        else:
+            paths_by_bucket[bucket].add(_image_path(row))
+    if videos:
+        try:
+            uploaded = _uploaded_video_files(client, videos)
+            paths_by_bucket[settings.VIDEO_STORAGE_BUCKET].update(uploaded)
+        except Exception:
+            logger.exception("could not list files of deleted videos")
     for bucket, paths in paths_by_bucket.items():
         for some in batched(sorted(paths), _MOST_FILES_REMOVED_AT_ONCE):
             try:

@@ -404,6 +404,32 @@ async def test_a_restart_between_the_two_uploads_does_not_stop_the_copy(db, bran
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("whole_brand", [False, True], ids=["video", "Brand"])
+async def test_deleting_removes_what_a_stopped_basar_had_uploaded(db, brand, clock, whole_brand):
+    omni = FakeOmni([DONE], clip=mp4())
+    db.refused_upload, db.upload_error = ".mp4", Restart()
+    background = FakeBackground()
+    started = await _start(db, brand, omni, clock, background)
+    with pytest.raises(Restart):
+        await background.run_all()
+    assert len(db.videos) == 1
+    db.videos["brands/other/generations/kept.mp4"] = b"another Brand's"
+
+    if whole_brand:
+        delete = generations.delete_all_generations(
+            db, brand, omni=omni, run_in_background=background
+        )
+    else:
+        delete = generations.delete_generation(
+            db, brand, started["id"], omni=omni, run_in_background=background
+        )
+    await delete
+    await background.run_all()
+
+    assert set(db.videos) == {"brands/other/generations/kept.mp4"}
+
+
+@pytest.mark.asyncio
 async def test_a_video_google_finished_while_basar_was_down_for_long_is_kept(db, brand, clock):
     omni = FakeOmni([DONE], clip=mp4())
     started = await _start_then_restart(db, brand, omni, clock)

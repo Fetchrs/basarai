@@ -347,7 +347,8 @@ async def test_a_succeeded_video_returns_its_mp4_link_and_its_first_frame_as_the
     assert not result.isError
     assert (video["status"], video["length_seconds"]) == ("succeeded", 8)
     assert video["image_url"] is None
-    assert video["video_url"].endswith(f"/generations/{video['id']}.mp4")
+    assert f"/generations/{video['id']}." in video["video_url"]
+    assert video["video_url"].endswith(".mp4")
     assert f"succeeded: {video['video_url']}" in result.content[0].text
     [preview] = [block for block in result.content if block.type == "image"]
     assert preview.mimeType == "image/png"

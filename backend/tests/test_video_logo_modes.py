@@ -1,5 +1,6 @@
 """How a video uses the Brand's Logo: stamped on, shown to the model, both, or not at all."""
 
+import asyncio
 import io
 
 import pytest
@@ -303,6 +304,31 @@ async def test_another_basar_without_the_logo_does_not_replace_a_stamped_clip(db
     row = generations.get_generation(db, brand, started["id"])
     assert (row["status"], row["warnings"]) == ("succeeded", [])
     assert _has_logo_stamp(db.videos[row["poster_path"]])
+
+
+@pytest.mark.asyncio
+async def test_two_basars_storing_a_clip_at_once_keep_each_others_files_apart(db, brand):
+    # The first is about to upload its stamped clip when the second, which finds no Logo,
+    # stores its own and finishes the video.
+    omni = FakeOmni([DONE], clip=mp4(400, 200))
+    started = await _start_then_restart(db, brand, "watermark", omni)
+    first, second = FakeBackground(), FakeBackground()
+    await _scan(db, omni, first)
+    await _scan(db, omni, second)
+
+    def finish_second(op, _path):
+        if op == "upload":
+            db.on_call = lambda _op, _name: None
+            _delete_logo(db)
+            asyncio.run(second.run_all())
+
+    db.on_call = finish_second
+    await first.run_all()
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert (row["status"], row["warnings"]) == ("succeeded", [NO_LOGO_WARNING])
+    assert set(db.videos) == {row["video_path"], row["poster_path"]}
+    assert not _has_logo_stamp(db.videos[row["poster_path"]])
 
 
 @pytest.mark.asyncio

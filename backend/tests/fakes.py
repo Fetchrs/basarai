@@ -289,6 +289,17 @@ class _Bucket:
             raise FakeStorageError("Object not found", status=404, code="NotFound")
         return self.files[path]
 
+    def list(self, path=None, options=None):
+        self.store.note_call()
+        self.store.on_call("list", path)
+        options = {"limit": 100, "offset": 0, "search": "", **(options or {})}
+        prefix = f"{path}/{options['search']}"
+        names = sorted(
+            name.removeprefix(f"{path}/") for name in self.files if name.startswith(prefix)
+        )
+        start = options["offset"]
+        return [{"name": name} for name in names[start : start + options["limit"]]]
+
     def remove(self, paths):
         self.store.note_call()
         self.store.on_call("remove", paths)
