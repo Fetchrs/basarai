@@ -1,8 +1,9 @@
 """Gemini Omni: makes videos through Google's Interactions API.
 
 `create` starts a video and returns its interaction id, `get` says how it is doing,
-`download` returns the finished MP4. Google keeps the interaction, so the last two
-work from any process that knows the id. Every failure surfaces as ProviderError.
+`download` returns the finished MP4, `cancel` stops a running one. Google keeps the
+interaction, so all but `create` work from any process that knows the id. Every
+failure surfaces as ProviderError.
 """
 
 import base64
@@ -23,6 +24,8 @@ logger = logging.getLogger(__name__)
 
 INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 REQUEST_TIMEOUT_SECONDS = 120.0
+# Google takes seconds to accept a prompt, and minutes when an image comes with it.
+CREATE_TIMEOUT_SECONDS = 240.0
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,7 @@ class GeminiOmni:
             "POST",
             INTERACTIONS_URL,
             api_key,
+            timeout=CREATE_TIMEOUT_SECONDS,
             json={
                 "model": model,
                 "input": prompt,
@@ -92,6 +96,10 @@ class GeminiOmni:
         raise ProviderError(
             "EMPTY_RESPONSE", "The provider returned no video. Please try again."
         )
+
+    async def cancel(self, *, api_key: str, interaction_id: str) -> None:
+        """Ask Google to stop a running interaction; a finished one may refuse."""
+        await self._request("POST", f"{INTERACTIONS_URL}/{interaction_id}/cancel", api_key)
 
     async def _request(self, method: str, url: str, api_key: str, **kwargs) -> dict:
         try:

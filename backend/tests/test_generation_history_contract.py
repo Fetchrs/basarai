@@ -121,6 +121,7 @@ def _sample_row(**overrides):
         "error_code": None,
         "error_message": None,
         "created_at": "2026-06-07T12:30:00Z",
+        "sent_at": None,
         "completed_at": "2026-06-07T12:30:15Z",
         "provider_request_id": "req_abc",
     }
