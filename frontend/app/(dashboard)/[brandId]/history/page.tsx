@@ -7,18 +7,12 @@ import { useDeleteGeneration } from '@/hooks/use-delete-generation'
 import { useBrand } from '@/hooks/use-brand'
 import { HistoryList } from '@/components/history/history-list'
 import { HistoryFilters } from '@/components/history/history-filters'
+import { KindTabs } from '@/components/history/kind-tabs'
+import { historySearch, kindFilter, type HistoryFilters as Filters } from '@/lib/history'
+import type { GenerationHistoryItem } from '@/types'
 
 interface HistoryPageProps {
   params: { brandId: string }
-}
-
-function buildHistorySearch(provider?: string, status?: string, preset?: string, cursor?: string | null) {
-  const params = new URLSearchParams()
-  if (provider) params.set('provider', provider)
-  if (status) params.set('status', status)
-  if (preset) params.set('preset', preset)
-  if (cursor) params.set('cursor', cursor)
-  return params.toString()
 }
 
 export default function HistoryPage({ params }: HistoryPageProps) {
@@ -30,68 +24,65 @@ export default function HistoryPage({ params }: HistoryPageProps) {
   const provider = searchParams.get('provider') ?? undefined
   const status = searchParams.get('status') ?? undefined
   const preset = searchParams.get('preset') ?? undefined
+  const kind = kindFilter(searchParams.get('kind'))
   const cursor = searchParams.get('cursor') ?? undefined
+  const filters = useMemo(
+    () => ({ provider, status, preset, kind }),
+    [provider, status, preset, kind],
+  )
 
-  const { items, loading, loadingMore, error, hasNext, activeCursor, loadMore, removeItem } =
-    useGenerationHistory(brandId, provider, status, cursor)
+  const {
+    items, counts, loading, loadingMore, error, hasNext, activeCursor, loadMore, removeItem,
+  } = useGenerationHistory(brandId, filters, cursor)
   const { deleteGeneration } = useDeleteGeneration(brandId)
 
-  function updateFilters(newProvider?: string, newStatus?: string, newPreset?: string) {
-    const qs = buildHistorySearch(newProvider, newStatus, newPreset, null)
-    router.push(`/${brandId}/history${qs ? `?${qs}` : ''}`)
-  }
+  const pathWith = (changes: Filters) =>
+    `/${brandId}/history${historySearch({ ...filters, ...changes })}`
 
   const handleLoadMore = useCallback(async () => {
     const loadedCursor = await loadMore()
     if (!loadedCursor) return
-    const qs = buildHistorySearch(provider, status, preset, loadedCursor)
-    window.history.replaceState(null, '', `/${brandId}/history${qs ? `?${qs}` : ''}`)
-  }, [brandId, loadMore, provider, status, preset])
+    window.history.replaceState(
+      null, '', `/${brandId}/history${historySearch(filters, loadedCursor)}`,
+    )
+  }, [brandId, loadMore, filters])
 
   const handleDelete = useCallback(
-    async (generationId: string) => {
-      const outcome = await deleteGeneration(generationId)
-      if (outcome.ok) removeItem(generationId)
+    async (item: GenerationHistoryItem) => {
+      const outcome = await deleteGeneration(item.id)
+      if (outcome.ok) removeItem(item)
       return outcome
     },
     [deleteGeneration, removeItem],
   )
-
-  const visibleItems = useMemo(
-    () => (preset ? items.filter((item) => item.platform_preset === preset) : items),
-    [items, preset],
-  )
-
-  const filterString = buildHistorySearch(provider, status, preset, activeCursor) || undefined
 
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-[30px] font-semibold leading-[1.16] tracking-tight">History</h1>
-          <p className="mt-1 text-[14px] text-muted-foreground">
-            {brand?.name ?? 'Brand'} · {visibleItems.length}
-            {hasNext ? '+' : ''} {preset ? 'matching' : 'generations'}
-          </p>
+          <p className="mt-1 text-[14px] text-muted-foreground">{brand?.name ?? 'Brand'}</p>
         </div>
         <HistoryFilters
           provider={provider}
           status={status}
           preset={preset}
-          onProviderChange={(v) => updateFilters(v, status, preset)}
-          onStatusChange={(v) => updateFilters(provider, v, preset)}
-          onPresetChange={(v) => updateFilters(provider, status, v)}
+          onProviderChange={(value) => router.push(pathWith({ provider: value }))}
+          onStatusChange={(value) => router.push(pathWith({ status: value }))}
+          onPresetChange={(value) => router.push(pathWith({ preset: value }))}
         />
       </div>
+      <KindTabs kind={kind} counts={counts} hrefFor={(value) => pathWith({ kind: value })} />
       <HistoryList
-        items={visibleItems}
+        items={items}
         loading={loading}
         loadingMore={loadingMore}
         error={error}
         hasNext={hasNext}
         onLoadMore={handleLoadMore}
         brandId={brandId}
-        search={filterString}
+        search={historySearch(filters, activeCursor)}
+        kind={kind}
         filtered={Boolean(provider || status || preset)}
         onDelete={handleDelete}
       />

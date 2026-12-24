@@ -163,6 +163,8 @@ export interface GenerationResponse {
   status: GenerationStatus
   image_url: string | null
   video_url: string | null
+  poster_url: string | null
+  start_image_generation_id: string | null
   length_seconds: number | null
   cost_estimate_usd: number | null
   download_filename: string | null
@@ -185,8 +187,11 @@ export interface GenerationHistoryItem {
   status: GenerationStatus
   image_url: string | null
   video_url: string | null
+  poster_url: string | null
+  start_image_generation_id: string | null
   length_seconds: number | null
   cost_estimate_usd: number | null
+  download_filename: string | null
   error_message: string | null
   created_at: string
   completed_at: string | null
@@ -194,6 +199,8 @@ export interface GenerationHistoryItem {
 
 export interface GenerationHistoryPage {
   items: GenerationHistoryItem[]
+  /** Both kinds under the other filters, whatever the kind filter is. */
+  counts: Record<GenerationKind, number>
   next_cursor: string | null
   page_size: 24
 }

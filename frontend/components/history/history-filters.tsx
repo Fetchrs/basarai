@@ -1,8 +1,8 @@
 'use client'
 
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { PLATFORM_PRESETS, PRESETS_BY_PLATFORM } from '@/lib/presets'
-import type { GenerationStatus, PlatformPreset } from '@/types'
+import { PRESET_FILTER_GROUPS } from '@/lib/presets'
+import type { GenerationStatus } from '@/types'
 
 const STATUS_OPTIONS: { value: GenerationStatus; label: string }[] = [
   { value: 'pending', label: 'Pending' },
@@ -61,11 +61,11 @@ export function HistoryFilters({
         className="h-10 rounded-md border border-input bg-background px-3 text-[13px] shadow-xs focus-visible:border-brand focus-visible:shadow-[0_0_0_3px_var(--brand-ring)] focus-visible:outline-none"
       >
         <option value="">All presets</option>
-        {Object.entries(PRESETS_BY_PLATFORM).map(([platform, presets]) => (
-          <optgroup key={platform} label={platform}>
-            {presets.map((id) => (
-              <option key={id} value={id}>
-                {PLATFORM_PRESETS[id as PlatformPreset].label}
+        {PRESET_FILTER_GROUPS.map((group) => (
+          <optgroup key={group.label} label={group.label}>
+            {group.options.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
               </option>
             ))}
           </optgroup>
