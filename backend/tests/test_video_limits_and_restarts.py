@@ -8,6 +8,7 @@ import pytest
 
 from app.core.auth import User
 from app.services import brands, generations
+from app.services.errors import GenerationLimitReachedError
 from app.services.providers.base import ProviderError
 from app.services.providers.gemini_omni import Interaction
 from tests.fakes import FakeBackground, FakeClock, FakeOmni, FakeSupabase, ago, mp4
@@ -611,3 +612,59 @@ async def test_a_video_google_accepts_while_it_is_being_deleted_is_cancelled(
     await _delete(db, brand, video, omni)
 
     assert omni.cancel_requests == ["int_1"]
+
+
+# The slots running videos hold
+
+
+async def _start_another(db, brand, kind) -> dict:
+    background = FakeBackground()
+    if kind == "video":
+        row = await _start(db, brand, FakeOmni(), FakeClock(), background)
+    else:
+        db.add_active_key(brand.id, "openai")
+        row = await generations.start_generation(
+            db,
+            brand,
+            {"prompt": "A cosy café", "provider": "openai", "platform_preset": "instagram_post"},
+            run_in_background=background,
+        )
+    background.queued.pop().close()
+    return row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["image", "video"])
+@pytest.mark.parametrize(
+    "running",
+    [
+        {"created_at": ago(minutes=12), "sent_at": ago(minutes=9), "provider_request_id": "int_1"},
+        {"created_at": ago(minutes=9), "status": "pending"},
+    ],
+    ids=["sent 9 minutes ago", "not sent yet"],
+)
+async def test_a_running_video_holds_its_slot_for_10_minutes(db, brand, running, kind):
+    for _ in range(3):
+        _unfinished(db, brand, **running)
+
+    with pytest.raises(GenerationLimitReachedError):
+        await _start_another(db, brand, kind)
+
+    assert len(db.rows("generations")) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["image", "video"])
+@pytest.mark.parametrize(
+    "ended",
+    [
+        {"sent_at": ago(minutes=11), "provider_request_id": "int_1"},
+        {"sent_at": ago(minutes=5), "status": "failed", "error_code": "CONTENT_POLICY"},
+    ],
+    ids=["sent 11 minutes ago", "finished"],
+)
+async def test_a_video_frees_its_slot_when_done_or_after_10_minutes(db, brand, ended, kind):
+    for _ in range(3):
+        _unfinished(db, brand, created_at=ago(minutes=12), **ended)
+
+    assert (await _start_another(db, brand, kind))["status"] == "pending"

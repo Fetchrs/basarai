@@ -258,6 +258,7 @@ async def start_generation(
         model=MODEL_FOR_PROVIDER[body.provider.value],
         preset_id=body.platform_preset.value,
         logo_mode=body.logo_mode,
+        now=_clock.now(),
     )
     logger.info(
         "generate start generation_id=%s brand_id=%s provider=%s preset=%s logo_mode=%s",
@@ -295,6 +296,7 @@ async def start_video_generation(
         model=VIDEO_MODEL,
         preset_id=body.platform_preset.value,
         logo_mode=LogoModeEnum.none,
+        now=clock.now(),
         length_seconds=body.length_seconds,
     )
     logger.info(
@@ -340,6 +342,7 @@ def _insert_pending(
     model: str,
     preset_id: str,
     logo_mode: LogoModeEnum,
+    now: datetime,
     length_seconds: int | None = None,
 ) -> dict:
     """Store a pending Generation unless the Brand's owner is at IN_PROGRESS_LIMIT.
@@ -348,11 +351,12 @@ def _insert_pending(
     its `length_seconds`, which sets its Cost Estimate.
 
     The database function counts and inserts under a per-owner lock, so parallel
-    starts cannot slip past the limit. Rows older than an image's STUCK_AFTER don't
-    count, whatever their kind: the function takes one cutoff.
+    starts cannot slip past the limit. An image past its STUCK_AFTER doesn't count, nor
+    does a video VIDEO_TIMEOUT_SECONDS after it was sent.
     """
     preset = PLATFORM_PRESETS[preset_id]
-    stuck_before = datetime.now(UTC) - STUCK_AFTER[GenerationKindEnum.image.value]
+    stuck_before = now - STUCK_AFTER[GenerationKindEnum.image.value]
+    video_expired_before = now - timedelta(seconds=VIDEO_TIMEOUT_SECONDS)
     rows = (
         client.rpc(
             "insert_pending_generation",
@@ -373,6 +377,7 @@ def _insert_pending(
                 ),
                 "p_limit": IN_PROGRESS_LIMIT,
                 "p_stuck_before": stuck_before.isoformat(),
+                "p_video_expired_before": video_expired_before.isoformat(),
             },
         )
         .execute()
