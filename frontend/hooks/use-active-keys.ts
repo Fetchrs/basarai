@@ -10,6 +10,7 @@ const NO_KEYS = activeKeysOf([])
 interface UseActiveKeysResult {
   activeKeys: ActiveKeys
   loading: boolean
+  /** Why the last read failed; stays while the keys are read again. */
   error: string | null
   refetch: () => Promise<void>
 }
@@ -21,10 +22,10 @@ export function useActiveKeys(brandId: string): UseActiveKeysResult {
 
   const load = useCallback(async () => {
     setLoading(true)
-    setError(null)
     try {
       const keys = await apiRequest<ProviderKey[]>(`/brands/${brandId}/keys`)
       setActiveKeys(activeKeysOf(keys))
+      setError(null)
     } catch (err) {
       setActiveKeys(NO_KEYS)
       setError(err instanceof Error ? err.message : 'Failed to load keys')

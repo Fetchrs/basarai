@@ -16,6 +16,7 @@ import { Notice } from '@/components/ui/notice'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useActiveKeys } from '@/hooks/use-active-keys'
 import { useGenerate } from '@/hooks/use-generate'
+import { videoBlock } from '@/lib/active-keys'
 import { apiRequest } from '@/lib/api'
 import { PLATFORM_PRESETS } from '@/lib/presets'
 import { cropWarning, type StartImage } from '@/lib/start-image'
@@ -44,10 +45,9 @@ export function VideoForm({ brandId, brandHasLogo, initialStartImage, shown }: V
 
   const trimmedLen = prompt.trim().length
   const submitting = state.status === 'submitting'
-  const canMakeVideos = activeKeys.geminiActive && !activeKeys.geminiKeyWithoutVideo
-  const noAccess = !keysLoading && !keysError && !canMakeVideos
-  const fieldsDisabled = submitting || noAccess
-  const disabled = submitting || trimmedLen < 3 || trimmedLen > 4000 || !canMakeVideos
+  const block = videoBlock({ activeKeys, loading: keysLoading, error: keysError })
+  const fieldsDisabled = submitting || block !== null
+  const disabled = fieldsDisabled || keysLoading || trimmedLen < 3 || trimmedLen > 4000
 
   const presetInfo = PLATFORM_PRESETS[preset]
   const result = state.status === 'success' ? state.result : null
@@ -62,7 +62,7 @@ export function VideoForm({ brandId, brandHasLogo, initialStartImage, shown }: V
 
   async function checkVideoAccessAgain() {
     await apiRequest(
-      `/brands/${brandId}/keys/${activeKeys.geminiKeyWithoutVideo}/check-video-access-again`,
+      `/brands/${brandId}/keys/${activeKeys.geminiKeyIdWithoutVideo}/check-video-access-again`,
       { method: 'POST' },
     )
     if (keyFailed) reset()
@@ -96,11 +96,12 @@ export function VideoForm({ brandId, brandHasLogo, initialStartImage, shown }: V
             One short clip from your prompt, made with Gemini.
           </p>
         </div>
-        {noAccess && (
+        {block && (
           <VideoAccessNotice
             brandId={brandId}
-            hasKey={activeKeys.geminiActive}
+            block={block}
             onCheckAgain={checkVideoAccessAgain}
+            onReloadKeys={refetchKeys}
           />
         )}
         <PromptInput

@@ -3,26 +3,29 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { Notice } from '@/components/ui/notice'
+import type { VideoBlock } from '@/lib/active-keys'
 
 const LINK_CLASS = 'font-medium underline underline-offset-2'
 
 interface VideoAccessNoticeProps {
   brandId: string
-  /** False when the Brand has no Gemini key; true when its key can't make videos. */
-  hasKey: boolean
+  block: VideoBlock
   onCheckAgain: () => Promise<void>
+  onReloadKeys: () => Promise<void>
 }
 
 /** Why the video form is disabled, and what to do about it. */
-export function VideoAccessNotice({ brandId, hasKey, onCheckAgain }: VideoAccessNoticeProps) {
+export function VideoAccessNotice({
+  brandId, block, onCheckAgain, onReloadKeys,
+}: VideoAccessNoticeProps) {
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  async function handleCheckAgain() {
+  async function run(action: () => Promise<void>) {
     setChecking(true)
     setError(null)
     try {
-      await onCheckAgain()
+      await action()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong. Please try again.')
     } finally {
@@ -30,14 +33,30 @@ export function VideoAccessNotice({ brandId, hasKey, onCheckAgain }: VideoAccess
     }
   }
 
-  if (!hasKey) {
+  if (block === 'keys_not_loaded') {
+    return (
+      <Notice variant="danger">
+        Basar couldn&apos;t load this Brand&apos;s Provider Keys.{' '}
+        <button
+          type="button"
+          onClick={() => run(onReloadKeys)}
+          disabled={checking}
+          className={`${LINK_CLASS} disabled:opacity-50`}
+        >
+          Try again
+        </button>
+      </Notice>
+    )
+  }
+
+  if (block === 'no_key') {
     return (
       <Notice variant="warning">
         Videos need a Gemini key on a paid plan.{' '}
         <Link href={`/${brandId}/keys`} className={LINK_CLASS}>
           Add one
         </Link>{' '}
-        in this Brand&apos;s settings.
+        on this Brand&apos;s Keys page.
       </Notice>
     )
   }
@@ -56,7 +75,7 @@ export function VideoAccessNotice({ brandId, hasKey, onCheckAgain }: VideoAccess
       .{' '}
       <button
         type="button"
-        onClick={handleCheckAgain}
+        onClick={() => run(onCheckAgain)}
         disabled={checking}
         className={`${LINK_CLASS} disabled:opacity-50`}
       >
