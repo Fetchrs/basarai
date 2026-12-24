@@ -15,7 +15,7 @@ import logging
 from binascii import Error as BinasciiError
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from math import gcd
 from mimetypes import guess_type
@@ -160,6 +160,19 @@ class Clock:
     def timeout(self, seconds: float) -> AbstractAsyncContextManager:
         """Raises TimeoutError when the block takes longer than `seconds`."""
         return asyncio.timeout(seconds)
+
+
+@dataclass(frozen=True)
+class VideoRun:
+    """What the work on one video needs, from sending it to Google to storing its clip."""
+
+    client: Client
+    brand: OwnedBrand
+    row: dict
+    active_key: dict
+    api_key: str = field(repr=False)
+    omni: GeminiOmni
+    clock: Clock
 
 
 _omni = GeminiOmni()
@@ -473,7 +486,8 @@ async def _make_video(
         if api_key is None:
             logger.warning("generate skipped, no longer pending generation_id=%s", row["id"])
             return
-        interaction_id = await _create_interaction(client, brand, row, api_key, omni, clock)
+        run = VideoRun(client, brand, row, active_key, api_key, omni, clock)
+        interaction_id = await _create_interaction(run)
         accepted = await asyncio.to_thread(
             _update_processing, client, row["id"], {"provider_request_id": interaction_id}
         )
@@ -481,7 +495,7 @@ async def _make_video(
             logger.warning("video deleted before Google accepted it generation_id=%s", row["id"])
             await _cancel(omni, api_key, interaction_id)
             return
-        await _collect_video(client, brand, accepted[0], active_key, api_key, omni, clock)
+        await _collect_video(replace(run, row=accepted[0]))
 
 
 async def _resume_video(client: Client, row: dict, omni: GeminiOmni, clock: Clock) -> None:
@@ -492,25 +506,24 @@ async def _resume_video(client: Client, row: dict, omni: GeminiOmni, clock: Cloc
         except MissingProviderKeyError as exc:
             raise ProviderError(exc.code, VIDEO_ERROR_MESSAGES[exc.code]) from exc
         brand = await asyncio.to_thread(_brand_of, client, row)
-        await _collect_video(client, brand, row, active_key, api_key, omni, clock)
+        await _collect_video(VideoRun(client, brand, row, active_key, api_key, omni, clock))
 
 
-async def _create_interaction(
-    client: Client, brand: OwnedBrand, row: dict, api_key: str, omni: GeminiOmni, clock: Clock
-) -> str:
+async def _create_interaction(run: VideoRun) -> str:
     """Send the video to Google; returns the interaction id once Google accepts it."""
-    start_image = await asyncio.to_thread(_start_image_of, client, brand, row)
-    logo = await asyncio.to_thread(_logo_for_prompt, client, brand, row)
-    prompt, prompt_without_logo_image = await asyncio.to_thread(_video_prompts, client, brand, row)
+    row = run.row
+    start_image = await asyncio.to_thread(_start_image_of, run)
+    logo = await asyncio.to_thread(_logo_for_prompt, run)
+    prompt, prompt_without_logo_image = await asyncio.to_thread(_video_prompts, run)
     try:
-        async with clock.timeout(CREATE_TIMEOUT_SECONDS):
+        async with run.clock.timeout(CREATE_TIMEOUT_SECONDS):
             return await _create_without_a_refused_logo(
-                omni,
+                run.omni,
                 logo=logo,
                 prompt=prompt,
                 prompt_without_logo_image=prompt_without_logo_image,
                 start_image=start_image,
-                api_key=api_key,
+                api_key=run.api_key,
                 model=row["model"],
                 aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
                 length_seconds=row["length_seconds"],
@@ -545,38 +558,29 @@ async def _create_without_a_refused_logo(
         return await omni.create(logo=None, prompt=prompt_without_logo_image, **request)
 
 
-async def _collect_video(
-    client: Client,
-    brand: OwnedBrand,
-    row: dict,
-    active_key: dict,
-    api_key: str,
-    omni: GeminiOmni,
-    clock: Clock,
-) -> None:
+async def _collect_video(run: VideoRun) -> None:
     """Wait for Google to make the video, then copy it into Storage.
 
     Two processes may do this for one video, such as the old and the new container
     during a deploy. Only the first to change its status does; the other one's changes
     find the Generation no longer processing.
     """
-    if await _completed_in_time(client, row, api_key, omni, clock):
-        await _copy_video(client, brand, row, active_key, api_key, omni, clock)
+    if await _completed_in_time(run):
+        await _copy_video(run)
 
 
-async def _completed_in_time(
-    client: Client, row: dict, api_key: str, omni: GeminiOmni, clock: Clock
-) -> bool:
+async def _completed_in_time(run: VideoRun) -> bool:
     """Poll the interaction until its video is ready; raises ProviderError if it failed.
 
     False when Google ran out of time: the Generation is then failed, and Google is
     asked to stop.
     """
+    row, clock = run.row, run.clock
     interaction_id = row["provider_request_id"]
     deadline = datetime.fromisoformat(row["sent_at"]) + timedelta(seconds=VIDEO_TIMEOUT_SECONDS)
     while True:
         try:
-            interaction = await omni.get(api_key=api_key, interaction_id=interaction_id)
+            interaction = await run.omni.get(api_key=run.api_key, interaction_id=interaction_id)
         except ProviderError as exc:
             if exc.code not in _POLL_AGAIN_CODES:
                 raise
@@ -596,34 +600,32 @@ async def _completed_in_time(
     # Failed first, then cancelled: another poller that sees the cancelled interaction
     # would otherwise store its own reason for it.
     await asyncio.to_thread(
-        _mark_failed, client, row["id"], "TIMEOUT", VIDEO_ERROR_MESSAGES["TIMEOUT"], clock.now()
+        _mark_failed,
+        run.client,
+        row["id"],
+        "TIMEOUT",
+        VIDEO_ERROR_MESSAGES["TIMEOUT"],
+        clock.now(),
     )
     logger.warning("video timed out generation_id=%s", row["id"])
-    await _cancel(omni, api_key, interaction_id)
+    await _cancel(run.omni, run.api_key, interaction_id)
     return False
 
 
-async def _copy_video(
-    client: Client,
-    brand: OwnedBrand,
-    row: dict,
-    active_key: dict,
-    api_key: str,
-    omni: GeminiOmni,
-    clock: Clock,
-) -> None:
+async def _copy_video(run: VideoRun) -> None:
     """Bring the finished clip into Storage; the Generation fails after COPY_TRIES tries.
 
     Google keeps the clip for days, so each try reads it from there again.
     """
+    row = run.row
     for failed_tries in range(COPY_TRIES):
         if failed_tries:
-            await clock.sleep(COPY_BACKOFF_SECONDS * 2 ** (failed_tries - 1))
+            await run.clock.sleep(COPY_BACKOFF_SECONDS * 2 ** (failed_tries - 1))
         try:
-            video = await omni.download(
-                api_key=api_key, interaction_id=row["provider_request_id"]
+            video = await run.omni.download(
+                api_key=run.api_key, interaction_id=row["provider_request_id"]
             )
-            await asyncio.to_thread(_store_video, client, brand, row, active_key, video, clock)
+            await asyncio.to_thread(_store_video, run, video)
             return
         except Exception as exc:
             if isinstance(exc, ProviderError) and exc.code == "EMPTY_RESPONSE":
@@ -633,13 +635,13 @@ async def _copy_video(
 
     await asyncio.to_thread(
         _mark_failed,
-        client,
+        run.client,
         row["id"],
         "STORAGE_FAILED",
         VIDEO_ERROR_MESSAGES["STORAGE_FAILED"],
-        clock.now(),
+        run.clock.now(),
     )
-    await asyncio.to_thread(_remove_unused_files, client, row)
+    await asyncio.to_thread(_remove_unused_files, run.client, row)
 
 
 async def _cancel(omni: GeminiOmni, api_key: str, interaction_id: str) -> None:
@@ -698,18 +700,19 @@ def _claim_video(client: Client, row: dict, active_key: dict, now: datetime) -> 
     return api_key if claimed else None
 
 
-def _video_prompts(client: Client, brand: OwnedBrand, row: dict) -> tuple[str, str]:
+def _video_prompts(run: VideoRun) -> tuple[str, str]:
     """The prompt Omni gets, and the one for a second try without the Logo's image.
 
     Each is the User's request, shaped by the Brand Kit.
     """
-    brand_context = brand_kits.prompt_context(client, brand)
+    row = run.row
+    brand_context = brand_kits.prompt_context(run.client, run.brand)
     with_logo_image, without_it = (
         compose_video_prompt(
             user_prompt=row["prompt"],
             brand_context=brand_context,
             aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
-            with_logo=_shows_logo(brand, row),
+            with_logo=_shows_logo(run.brand, row),
             logo_attached=logo_attached,
             with_start_image=row["start_image_generation_id"] is not None,
         )
@@ -718,20 +721,22 @@ def _video_prompts(client: Client, brand: OwnedBrand, row: dict) -> tuple[str, s
     return with_logo_image, without_it
 
 
-def _start_image_of(client: Client, brand: OwnedBrand, row: dict) -> InlineImage | None:
+def _start_image_of(run: VideoRun) -> InlineImage | None:
     """The image a video begins from, or None when it is made from the prompt alone."""
-    if row["start_image_generation_id"] is None:
+    image_id = run.row["start_image_generation_id"]
+    if image_id is None:
         return None
-    image = _find_generation(client, brand, row["start_image_generation_id"])
-    return InlineImage(read_image(client, image), "image/png")
+    image = _find_generation(run.client, run.brand, image_id)
+    return InlineImage(read_image(run.client, image), "image/png")
 
 
-def _logo_for_prompt(client: Client, brand: OwnedBrand, row: dict) -> InlineImage | None:
+def _logo_for_prompt(run: VideoRun) -> InlineImage | None:
     """The Logo to show the model, or None when the Logo Mode doesn't or there is none."""
-    if not _shows_logo(brand, row):
+    logo_path = run.brand.logo_path
+    if not _shows_logo(run.brand, run.row):
         return None
-    mime_type, _ = guess_type(brand.logo_path)
-    logo = client.storage.from_(settings.STORAGE_BUCKET).download(brand.logo_path)
+    mime_type, _ = guess_type(logo_path)
+    logo = run.client.storage.from_(settings.STORAGE_BUCKET).download(logo_path)
     return InlineImage(logo, mime_type)
 
 
@@ -802,12 +807,11 @@ def _store_image(
         bucket.remove([image_path])
 
 
-def _store_video(
-    client: Client, brand: OwnedBrand, row: dict, active_key: dict, video: bytes, clock: Clock
-) -> None:
+def _store_video(run: VideoRun, video: bytes) -> None:
     """Stamp the Logo if the Logo Mode asks for it, store the clip and its first frame, finish."""
+    client, row = run.client, run.row
     if LogoModeEnum(row["logo_mode"]) in _LOGO_STAMP_MODES:
-        logo = client.storage.from_(settings.STORAGE_BUCKET).download(brand.logo_path)
+        logo = client.storage.from_(settings.STORAGE_BUCKET).download(run.brand.logo_path)
         video = stamp_logo(video, logo)
     poster = first_frame_jpeg(video)
     video_path, poster_path = _video_files(row)
@@ -817,11 +821,11 @@ def _store_video(
     bucket.upload(video_path, video, {"content-type": "video/mp4", "upsert": "true"})
     if not _finish(
         client,
-        brand,
+        run.brand,
         row,
-        active_key,
+        run.active_key,
         {"video_path": video_path, "poster_path": poster_path},
-        clock.now(),
+        run.clock.now(),
     ):
         _remove_unused_files(client, row)
 
