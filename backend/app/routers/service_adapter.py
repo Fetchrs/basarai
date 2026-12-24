@@ -16,6 +16,7 @@ from app.services.errors import (
     LogoRequiredError,
     MissingProviderKeyError,
     NotFoundError,
+    NoVideoAccessError,
     StorageFailedError,
 )
 
@@ -24,6 +25,7 @@ _HTTP_STATUS: dict[type[DomainError], int] = {
     InvalidInputError: 400,
     LogoRequiredError: 400,
     MissingProviderKeyError: 400,
+    NoVideoAccessError: 400,
     ConflictError: 409,
     GenerationLimitReachedError: 429,
     StorageFailedError: 502,
