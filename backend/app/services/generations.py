@@ -241,6 +241,8 @@ async def start_video_generation(
     anything is stored, and everything after that ends up on the row.
     """
     body = parse_input(GenerateVideoRequest, request)
+    if body.logo_mode in _LOGO_STAMP_MODES and not brand.logo_path:
+        raise LogoRequiredError()
     provider = ProviderEnum.gemini
     active_key = await asyncio.to_thread(_active_key, client, brand.id, provider.value)
 
@@ -252,12 +254,12 @@ async def start_video_generation(
         provider=provider,
         model=VIDEO_MODEL,
         preset_id=body.platform_preset.value,
-        logo_mode=LogoModeEnum.none,
+        logo_mode=body.logo_mode,
         length_seconds=body.length_seconds,
     )
     logger.info(
-        "generate video start generation_id=%s brand_id=%s preset=%s length_seconds=%d",
-        row["id"], brand.id, body.platform_preset.value, body.length_seconds,
+        "generate video start generation_id=%s brand_id=%s preset=%s length_seconds=%d logo_mode=%s",
+        row["id"], brand.id, body.platform_preset.value, body.length_seconds, body.logo_mode.value,
     )
     run_in_background(_make_video(client, brand, row, active_key, omni))
     return row
