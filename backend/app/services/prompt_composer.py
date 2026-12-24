@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass, field
 
 
@@ -107,6 +108,17 @@ COLOR_NAMES: dict[str, str] = {
     "light pink": "#FBC4D8",
 }
 
+# A hex color as people type it. The short forms are also how a hashtag can look, such as
+# #cafe or #365, so they count only with both letters and digits, or one repeated character.
+_TYPED_HEX = re.compile(
+    r"#("
+    r"[0-9a-f]{6}(?:[0-9a-f]{2})?"
+    r"|(?=[a-f]*[0-9])(?=[0-9]*[a-f])[0-9a-f]{3,4}"
+    r"|([0-9a-f])\2{2,3}"
+    r")\b",
+    re.IGNORECASE,
+)
+
 PLATFORM_NOTES: dict[str, str] = {
     "instagram_post": (
         "Square 1:1 format. Design should work as a grid tile "
@@ -203,6 +215,19 @@ def _color_name(hex_code: str) -> str:
     return min(COLOR_NAMES, key=distance)
 
 
+def _with_color_names(text: str) -> str:
+    """`text` with each hex color someone typed in it called by its name instead."""
+
+    def name(match: re.Match[str]) -> str:
+        digits = match[1]
+        if len(digits) < 6:
+            digits = "".join(digit * 2 for digit in digits)
+        # Any digits after the sixth say how clear the color is.
+        return _color_name(f"#{digits[:6]}")
+
+    return _TYPED_HEX.sub(name, text)
+
+
 def _rgb(hex_code: str) -> bytes:
     return bytes.fromhex(hex_code.removeprefix("#"))
 
@@ -236,6 +261,9 @@ def compose_video_prompt(
     `logo_attached` is False. `with_start_image` is for a request that carries the first
     frame, always ahead of the Logo. That frame already has a look, so the prompt leaves
     out the Brand's style and colors.
+
+    The Brand's colors go in as names, also where the Brand Kit's own words hold a hex:
+    Omni once painted a hex code onto the scene as text.
     """
     sections: list[str] = []
 
@@ -258,7 +286,8 @@ def compose_video_prompt(
     if brand_context is not None:
         lines: list[str] = [f"Brand: {brand_context.name}"]
         if brand_context.tagline:
-            lines.append(f'Tagline, as context only: "{brand_context.tagline}"')
+            tagline = _with_color_names(brand_context.tagline)
+            lines.append(f'Tagline, as context only: "{tagline}"')
         if brand_context.tone in TONE_STYLE_MAP and not with_start_image:
             lines.append(f"Visual style: {TONE_STYLE_MAP[brand_context.tone]}")
         if brand_context.tone in TONE_MOTION_MAP:
@@ -268,11 +297,10 @@ def compose_video_prompt(
             )
         if brand_context.audience:
             lines.append(
-                f"Target audience: {brand_context.audience} "
+                f"Target audience: {_with_color_names(brand_context.audience)} "
                 "— the video should resonate with this demographic."
             )
         if brand_context.colors and not with_start_image:
-            # Names, never hex: Omni once painted a hex code onto the scene as text.
             names = dict.fromkeys(_color_name(color) for color in brand_context.colors)
             lines.append(
                 f"Brand colors: {', '.join(names)} "
@@ -281,7 +309,7 @@ def compose_video_prompt(
         if brand_context.avoid_words:
             lines.append(
                 "AVOID the following in everything seen, written or spoken: "
-                f"{brand_context.avoid_words}"
+                f"{_with_color_names(brand_context.avoid_words)}"
             )
         sections.append("=== BRAND IDENTITY ===\n" + "\n".join(lines))
 

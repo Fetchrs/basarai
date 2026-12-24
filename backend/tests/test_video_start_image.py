@@ -166,19 +166,19 @@ async def test_a_bad_start_image_is_reported_before_a_missing_logo(db):
     [
         (
             (1080, 1080), "instagram_reel",
-            ["The start image is 1:1, so Google will center-crop it to 9:16."],
+            ["The Start Image is 1:1, so Google will center-crop it to 9:16."],
         ),
         (
             (1080, 1920), "youtube_video",
-            ["The start image is 9:16, so Google will center-crop it to 16:9."],
+            ["The Start Image is 9:16, so Google will center-crop it to 16:9."],
         ),
         (
             (1200, 630), "facebook_video",
-            ["The start image is 1.9:1, so Google will center-crop it to 16:9."],
+            ["The Start Image is 1.9:1, so Google will center-crop it to 16:9."],
         ),
         (
             (1500, 500), "x_video",
-            ["The start image is 3:1, so Google will center-crop it to 16:9."],
+            ["The Start Image is 3:1, so Google will center-crop it to 16:9."],
         ),
         ((1080, 1920), "tiktok_video", []),
         ((1200, 675), "linkedin_video", []),

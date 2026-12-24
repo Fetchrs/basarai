@@ -402,6 +402,35 @@ def test_a_video_prompt_names_a_brand_color_instead_of_its_hex(hex_code, name):
     assert hex_code.lstrip("#").lower() not in result.lower()
 
 
+@pytest.mark.parametrize("field", ["tagline", "audience", "avoid_words"])
+@pytest.mark.parametrize(
+    ("typed", "named"),
+    [
+        ("Everything in #2563EB, always", "Everything in bright blue, always"),
+        ("#ffffff and #1e3a8a.", "white and navy blue."),
+        ("half-clear #2563EB80", "half-clear bright blue"),
+        ("short #26e or #000", "short bright blue or black"),
+        ("short and half-clear #26E8", "short and half-clear bright blue"),
+    ],
+)
+def test_a_hex_typed_in_the_brand_kits_words_is_named_in_a_video_prompt(field, typed, named):
+    result = _video_prompt(BrandContext(name="Acme", **{field: typed}))
+
+    assert named in result
+    assert "#" not in result
+
+
+@pytest.mark.parametrize("words", ["Open 365 days, #365", "Meet at the #cafe", "#1 in town, #abcdefg"])
+def test_a_hashtag_in_the_brand_kits_words_is_left_alone(words):
+    assert words in _video_prompt(BrandContext(name="Acme", tagline=words))
+
+
+def test_a_hex_in_the_users_request_is_left_as_typed():
+    result = _video_prompt(BrandContext(name="Acme"), user_prompt="A wall painted #2563EB")
+
+    assert "A wall painted #2563EB" in result
+
+
 def test_brand_colors_with_the_same_name_are_named_once_in_order():
     context = BrandContext(name="Acme", colors=["#FFFFFF", "#2563EB", "#1D4ED8"])
 

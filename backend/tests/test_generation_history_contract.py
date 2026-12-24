@@ -187,7 +187,7 @@ def test_every_web_response_has_a_videos_poster_start_image_warnings_and_mp4_fil
         start_image_generation_id="00000000-0000-0000-0000-000000000009",
         length_seconds=8,
         cost_estimate_usd=0.56,
-        warnings=["The start image is 1:1, so Google will center-crop it to 9:16."],
+        warnings=["The Start Image is 1:1, so Google will center-crop it to 9:16."],
     )
 
     response = build(row, "Test Brand").model_dump(mode="json")

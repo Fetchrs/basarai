@@ -474,7 +474,7 @@ def _crop_warnings(start_image: dict, preset: PresetSpec) -> list[str]:
     if width * preset.height == height * preset.width:
         return []
     from_shape, to_shape = _shape(width, height), _shape(preset.width, preset.height)
-    return [f"The start image is {from_shape}, so Google will center-crop it to {to_shape}."]
+    return [f"The Start Image is {from_shape}, so Google will center-crop it to {to_shape}."]
 
 
 def _shape(width: int, height: int) -> str:

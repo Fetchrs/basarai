@@ -313,7 +313,7 @@ async def test_generate_video_warns_that_a_start_image_of_another_shape_will_be_
     assert (started["length_seconds"], started["cost_estimate_usd"]) == (12, 0.83)
     assert started["start_image_generation_id"] == square["id"]
     assert started["warnings"] == [
-        "The start image is 1:1, so Google will center-crop it to 9:16."
+        "The Start Image is 1:1, so Google will center-crop it to 9:16."
     ]
 
 
