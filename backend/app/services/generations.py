@@ -349,7 +349,7 @@ async def _make_video(
                 interaction_id = await omni.create(
                     api_key=api_key,
                     model=row["model"],
-                    prompt=compose_video_prompt(row["prompt"]),
+                    prompt=await asyncio.to_thread(_video_prompt, client, brand, row),
                     aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
                     length_seconds=row["length_seconds"],
                 )
@@ -427,6 +427,15 @@ def _claim_video(client: Client, row: dict, active_key: dict) -> str | None:
         .data
     )
     return api_key if claimed else None
+
+
+def _video_prompt(client: Client, brand: OwnedBrand, row: dict) -> str:
+    """The prompt Omni gets: the User's request, shaped by the Brand Kit."""
+    return compose_video_prompt(
+        user_prompt=row["prompt"],
+        brand_context=brand_kits.prompt_context(client, brand),
+        aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
+    )
 
 
 def _claim(client: Client, brand: OwnedBrand, row: dict, active_key: dict) -> dict | None:
