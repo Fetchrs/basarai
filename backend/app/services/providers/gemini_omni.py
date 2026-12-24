@@ -12,17 +12,26 @@ from typing import Literal
 
 import httpx
 
-from app.services.error_mapping import (
-    ERROR_USER_MESSAGES,
-    classify_provider_error,
-    is_content_refusal,
-)
+from app.services.error_mapping import VIDEO_ERROR_MESSAGES, classify_provider_error
 from app.services.providers.base import ProviderError
 
 logger = logging.getLogger(__name__)
 
 INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 REQUEST_TIMEOUT_SECONDS = 120.0
+
+# Google's own codes, in lower case: it spells some of them both ways.
+_BLOCKED_CODES = {
+    "content_blocked", "safety", "jailbreak", "prohibited_content", "blocklist", "recitation",
+    "spii", "language", "image_safety", "image_prohibited_content", "image_recitation",
+    "image_other",
+}
+_LIMIT_CODES = {
+    "resource_exhausted", "rate_limit_exceeded", "quota_exceeded", "too_many_requests",
+    "payment_required",
+}
+# A key with no video access is refused like a rate limit; only the message tells them apart.
+_NO_VIDEO_ACCESS_MARKS = ("limit: 0", "Free Tier")
 
 
 @dataclass(frozen=True)
@@ -73,12 +82,7 @@ class GeminiOmni:
             "gemini_omni stopped: interaction_id=%s status=%s errors=%s",
             interaction_id, status, body.get("errors"),
         )
-        code = (
-            "CONTENT_POLICY"
-            if is_content_refusal(str(body.get("errors") or ""))
-            else "PROVIDER_SERVER_ERROR"
-        )
-        return Interaction("failed", ProviderError(code, ERROR_USER_MESSAGES[code]))
+        return Interaction("failed", _video_error(_code_of_failed_interaction(body)))
 
     async def download(self, *, api_key: str, interaction_id: str) -> bytes:
         """The MP4 of a completed interaction."""
@@ -89,9 +93,7 @@ class GeminiOmni:
             for part in step.get("content") or []:
                 if part.get("type") == "video" and part.get("data"):
                     return base64.b64decode(part["data"])
-        raise ProviderError(
-            "EMPTY_RESPONSE", "The provider returned no video. Please try again."
-        )
+        raise _video_error("EMPTY_RESPONSE")
 
     async def _request(self, method: str, url: str, api_key: str, **kwargs) -> dict:
         try:
@@ -104,5 +106,52 @@ class GeminiOmni:
                 response.raise_for_status()
                 return response.json()
         except Exception as exc:
-            code, user_message = classify_provider_error(exc)
-            raise ProviderError(code, user_message) from exc
+            # Only the create call names the model; the others name an interaction.
+            raise _video_error(_code_of(exc, creating=url == INTERACTIONS_URL)) from exc
+
+
+def _video_error(code: str) -> ProviderError:
+    return ProviderError(code, VIDEO_ERROR_MESSAGES[code])
+
+
+def _code_of(exc: Exception, *, creating: bool) -> str:
+    """The Basar error code of a request to Google that failed."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        status, google_code = exc.response.status_code, _google_code(exc.response)
+        if status == 429:
+            return _limit_code(exc.response.text)
+        if status == 402:
+            return "RATE_LIMITED"
+        if status == 404 and creating:
+            return "MODEL_RETIRED"
+        if status == 400 and google_code:
+            return "CONTENT_POLICY" if google_code in _BLOCKED_CODES else "PROVIDER_CLIENT_ERROR"
+    code, _ = classify_provider_error(exc)
+    return code
+
+
+def _code_of_failed_interaction(body: dict) -> str:
+    """The Basar error code of a video Google accepted and then did not make."""
+    errors = body.get("errors") or []
+    google_codes = {str(error.get("code")).lower() for error in errors}
+    messages = " ".join(str(error.get("message")) for error in errors)
+    if google_codes & _BLOCKED_CODES:
+        return "CONTENT_POLICY"
+    if "model_not_found" in google_codes:
+        return "MODEL_RETIRED"
+    if google_codes & _LIMIT_CODES:
+        return _limit_code(messages)
+    return "PROVIDER_SERVER_ERROR"
+
+
+def _limit_code(message: str) -> str:
+    no_access = any(mark in message for mark in _NO_VIDEO_ACCESS_MARKS)
+    return "VIDEO_NOT_AVAILABLE" if no_access else "RATE_LIMITED"
+
+
+def _google_code(response: httpx.Response) -> str | None:
+    """Google's code for an HTTP error, or None when the body isn't its usual JSON."""
+    try:
+        return response.json()["error"]["code"].lower()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
