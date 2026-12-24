@@ -5,7 +5,11 @@ import httpx
 import pytest
 
 from app.services.providers.base import ProviderError
-from app.services.providers.gemini_omni import GeminiOmni
+from app.services.providers.gemini_omni import (
+    GeminiOmni,
+    InlineImage,
+    InputRefusedError,
+)
 
 
 def _answering(status: int, body: dict, seen: list | None = None) -> GeminiOmni:
@@ -17,13 +21,14 @@ def _answering(status: int, body: dict, seen: list | None = None) -> GeminiOmni:
     return GeminiOmni(transport=httpx.MockTransport(handle))
 
 
-async def _create(omni: GeminiOmni) -> str:
+async def _create(omni: GeminiOmni, **images: InlineImage) -> str:
     return await omni.create(
         api_key="key-1",
         model="gemini-omni-1.2-flash",
         prompt="A cosy café",
         aspect_ratio="9:16",
         length_seconds=8,
+        **images,
     )
 
 
@@ -54,6 +59,44 @@ FREE_PLAN = (
     "Rate limit exceeded for model gemini-omni-1.2-flash (limit: 0 input tokens per minute "
     "on Free Tier). Please upgrade your tier at https://aistudio.google.com/rate-limit."
 )
+
+
+@pytest.mark.asyncio
+async def test_create_shows_the_logo_before_the_prompt():
+    seen = []
+    omni = _answering(200, {"id": "int_1", "status": "in_progress"}, seen)
+
+    await _create(omni, logo=InlineImage(b"logo-bytes", "image/webp"))
+
+    [request] = seen
+    assert json.loads(request.content)["input"] == [
+        {"type": "image", "data": "bG9nby1ieXRlcw==", "mime_type": "image/webp"},
+        {"type": "text", "text": "A cosy café"},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "google_code", "refused"),
+    [
+        (400, "invalid_request", True),
+        (400, "content_blocked", True),
+        (400, "image_safety", True),
+        (400, "failed_precondition", False),
+        (401, "invalid_request", False),
+        (429, "too_many_requests", False),
+        (503, "unavailable", False),
+    ],
+)
+async def test_only_a_request_refused_for_its_input_is_an_input_refusal(
+    status, google_code, refused
+):
+    omni = _answering(status, {"error": {"code": google_code, "message": "No"}})
+
+    with pytest.raises(ProviderError) as raised:
+        await _create(omni)
+
+    assert isinstance(raised.value, InputRefusedError) == refused
 
 
 @pytest.mark.asyncio

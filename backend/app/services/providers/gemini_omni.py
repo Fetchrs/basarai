@@ -41,14 +41,35 @@ class Interaction:
     error: ProviderError | None = None
 
 
+@dataclass(frozen=True)
+class InlineImage:
+    data: bytes
+    mime_type: str
+
+
+class InputRefusedError(ProviderError):
+    """Google refused the prompt or an image sent with it; its answer doesn't say which."""
+
+
 class GeminiOmni:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None):
         self._transport = transport
 
     async def create(
-        self, *, api_key: str, model: str, prompt: str, aspect_ratio: str, length_seconds: int
+        self,
+        *,
+        api_key: str,
+        model: str,
+        prompt: str,
+        aspect_ratio: str,
+        length_seconds: int,
+        logo: InlineImage | None = None,
     ) -> str:
-        """Start a 720p video; returns the interaction id while Google makes it."""
+        """Start a 720p video; returns the interaction id while Google makes it.
+
+        `logo` is shown to the model as a reference image. When Google refuses what it
+        was sent, this raises InputRefusedError.
+        """
         logger.info(
             "gemini_omni create: model=%s aspect_ratio=%s length_seconds=%d",
             model, aspect_ratio, length_seconds,
@@ -59,7 +80,7 @@ class GeminiOmni:
             api_key,
             json={
                 "model": model,
-                "input": prompt,
+                "input": prompt if logo is None else [_image_part(logo), _text_part(prompt)],
                 "response_format": {
                     "type": "video",
                     "aspect_ratio": aspect_ratio,
@@ -107,7 +128,9 @@ class GeminiOmni:
                 return response.json()
         except Exception as exc:
             # Only the create call names the model; the others name an interaction.
-            raise _video_error(_code_of(exc, creating=url == INTERACTIONS_URL)) from exc
+            code = _code_of(exc, creating=url == INTERACTIONS_URL)
+            error = InputRefusedError if _is_input_refusal(exc) else ProviderError
+            raise error(code, VIDEO_ERROR_MESSAGES[code]) from exc
 
 
 def _video_error(code: str) -> ProviderError:
@@ -147,6 +170,24 @@ def _code_of_failed_interaction(body: dict) -> str:
 def _limit_code(message: str) -> str:
     no_access = any(mark in message for mark in _NO_VIDEO_ACCESS_MARKS)
     return "VIDEO_NOT_AVAILABLE" if no_access else "RATE_LIMITED"
+
+
+def _is_input_refusal(exc: Exception) -> bool:
+    if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code != 400:
+        return False
+    return _google_code(exc.response) in {"invalid_request", *_BLOCKED_CODES}
+
+
+def _image_part(image: InlineImage) -> dict:
+    return {
+        "type": "image",
+        "data": base64.b64encode(image.data).decode(),
+        "mime_type": image.mime_type,
+    }
+
+
+def _text_part(text: str) -> dict:
+    return {"type": "text", "text": text}
 
 
 def _google_code(response: httpx.Response) -> str | None:
