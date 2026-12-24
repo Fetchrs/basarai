@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from mimetypes import guess_type
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -53,7 +54,7 @@ from app.services.errors import (
     StorageFailedError,
     parse_input,
 )
-from app.services.postprocess import first_frame_jpeg, resize_to_preset
+from app.services.postprocess import first_frame_jpeg, resize_to_preset, stamp_logo
 from app.services.presets import (
     MODEL_FOR_PROVIDER,
     PLATFORM_PRESETS,
@@ -69,7 +70,11 @@ from app.services.prompt_composer import (
 )
 from app.services.providers.base import ProviderError, ProviderResult
 from app.services.providers.gemini_image import gemini_generate
-from app.services.providers.gemini_omni import GeminiOmni
+from app.services.providers.gemini_omni import (
+    GeminiOmni,
+    InlineImage,
+    InputRefusedError,
+)
 from app.services.providers.openai_image import openai_generate
 from app.services.watermark import apply_watermark
 
@@ -107,6 +112,7 @@ _LOGO_MODE_LABELS = {
     LogoModeEnum.both: "Describe the Logo in the prompt and stamp it on",
 }
 _LOGO_STAMP_MODES = (LogoModeEnum.watermark, LogoModeEnum.both)
+_LOGO_PROMPT_MODES = (LogoModeEnum.prompt, LogoModeEnum.both)
 
 
 @dataclass(frozen=True)
@@ -348,7 +354,9 @@ async def _make_video(
             return
         try:
             async with asyncio.timeout(VIDEO_TIMEOUT_SECONDS):
-                interaction_id = await omni.create(
+                interaction_id = await _create_without_a_refused_logo(
+                    omni,
+                    logo=await asyncio.to_thread(_logo_for_prompt, client, brand, row),
                     api_key=api_key,
                     model=row["model"],
                     prompt=await asyncio.to_thread(_video_prompt, client, brand, row),
@@ -363,6 +371,23 @@ async def _make_video(
         except TimeoutError as exc:
             raise ProviderError("TIMEOUT", ERROR_USER_MESSAGES["TIMEOUT"]) from exc
         await asyncio.to_thread(_store_video, client, brand, row, active_key, video)
+
+
+async def _create_without_a_refused_logo(
+    omni: GeminiOmni, *, logo: InlineImage | None, **request
+) -> str:
+    """Start the video; if Google refuses it with the Logo's image, try once without.
+
+    Google doesn't say whether it refused the prompt or the image. A bad prompt is
+    refused again, and that second reason is the one the User sees.
+    """
+    try:
+        return await omni.create(logo=logo, **request)
+    except InputRefusedError as exc:
+        if logo is None:
+            raise
+        logger.warning("video refused with the Logo, trying without it code=%s", exc.code)
+        return await omni.create(logo=None, **request)
 
 
 async def _wait_until_completed(omni: GeminiOmni, api_key: str, interaction_id: str) -> None:
@@ -437,7 +462,21 @@ def _video_prompt(client: Client, brand: OwnedBrand, row: dict) -> str:
         user_prompt=row["prompt"],
         brand_context=brand_kits.prompt_context(client, brand),
         aspect_ratio=PRESET_TO_ASPECT_RATIO[row["platform_preset"]],
+        with_logo=_shows_logo(brand, row),
     )
+
+
+def _logo_for_prompt(client: Client, brand: OwnedBrand, row: dict) -> InlineImage | None:
+    """The Logo to show the model, or None when the Logo Mode doesn't or there is none."""
+    if not _shows_logo(brand, row):
+        return None
+    mime_type, _ = guess_type(brand.logo_path)
+    logo = client.storage.from_(settings.STORAGE_BUCKET).download(brand.logo_path)
+    return InlineImage(logo, mime_type)
+
+
+def _shows_logo(brand: OwnedBrand, row: dict) -> bool:
+    return LogoModeEnum(row["logo_mode"]) in _LOGO_PROMPT_MODES and bool(brand.logo_path)
 
 
 def _claim(client: Client, brand: OwnedBrand, row: dict, active_key: dict) -> dict | None:
@@ -505,7 +544,10 @@ def _store_image(
 def _store_video(
     client: Client, brand: OwnedBrand, row: dict, active_key: dict, video: bytes
 ) -> None:
-    """Store the clip and its first frame, finish the row."""
+    """Stamp the Logo if the Logo Mode asks for it, store the clip and its first frame, finish."""
+    if LogoModeEnum(row["logo_mode"]) in _LOGO_STAMP_MODES:
+        logo = client.storage.from_(settings.STORAGE_BUCKET).download(brand.logo_path)
+        video = stamp_logo(video, logo)
     poster = first_frame_jpeg(video)
     folder = f"brands/{brand.id}/generations/{row['id']}"
     video_path, poster_path = f"{folder}.mp4", f"{folder}.jpg"

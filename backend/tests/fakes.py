@@ -58,7 +58,8 @@ class FakeOmni:
     """Stands in for GeminiOmni: each `create` plays the next script, in order.
 
     A script is what `get` answers on each poll, the last answer repeating; an
-    exception in it is raised. `create_error` makes `create` fail instead.
+    exception in it is raised. `create_error` makes `create` fail instead, and
+    `logo_error` only when it is shown a Logo.
     """
 
     def __init__(
@@ -66,9 +67,11 @@ class FakeOmni:
         *scripts: list[Interaction | ProviderError],
         clip: bytes = b"",
         create_error: ProviderError | None = None,
+        logo_error: ProviderError | None = None,
     ):
         self.clip = clip
         self.create_error = create_error
+        self.logo_error = logo_error
         self.requests: list[dict] = []
         self._waiting = list(scripts)
         self._running: dict[str, list[Interaction | ProviderError]] = {}
@@ -77,6 +80,8 @@ class FakeOmni:
 
     async def create(self, **request) -> str:
         self.requests.append(request)
+        if self.logo_error is not None and request["logo"] is not None:
+            raise self.logo_error
         if self.create_error is not None:
             raise self.create_error
         interaction_id = f"int_{len(self.requests)}"
