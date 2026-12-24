@@ -209,6 +209,28 @@ async def test_deleting_the_start_image_keeps_the_video(db, brand, image):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("gone", ["Generation", "file"])
+async def test_a_start_image_deleted_before_the_video_is_sent_stops_it_and_says_so(
+    db, brand, image, gone
+):
+    omni = FakeOmni([DONE], clip=mp4())
+    background = FakeBackground()
+    started = await _start(db, brand, image["id"], omni, background)
+    # Deleting an image removes its file first.
+    del db.objects[image["image_path"]]
+    if gone == "Generation":
+        db.rows("generations").remove(next(r for r in db.rows("generations") if r["id"] == image["id"]))
+
+    await background.run_all()
+
+    row = generations.get_generation(db, brand, started["id"])
+    assert omni.requests == []
+    assert (row["status"], row["error_code"]) == ("failed", "START_IMAGE_DELETED")
+    assert "Start Image was deleted" in row["error_message"]
+    assert "You weren't charged" in row["error_message"]
+
+
+@pytest.mark.asyncio
 async def test_the_start_image_never_blocks_the_event_loop(db, brand, image):
     background = FakeBackground()
     db.calling_threads.clear()

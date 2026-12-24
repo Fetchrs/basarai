@@ -48,6 +48,7 @@ from app.services.brands import OwnedBrand
 from app.services.error_mapping import (
     VIDEO_CREATE_TIMEOUT_MESSAGE,
     VIDEO_ERROR_MESSAGES,
+    VIDEO_KEY_UNREADABLE_MESSAGE,
     VIDEO_LOGO_DELETED_MESSAGE,
     classify_provider_error,
 )
@@ -507,7 +508,7 @@ async def _make_video(
     clock: Clock,
 ) -> None:
     """Drive a pending video Generation to `succeeded` or `failed`. Never raises."""
-    async with _in_hand(row), _failures_marked(client, row, clock):
+    async with _in_hand(row), _failures_marked(client, row, clock, key_id=active_key["id"]):
         claimed = await asyncio.to_thread(_claim_video, client, row, active_key, clock.now())
         if claimed is None:
             logger.warning("generate skipped, no longer pending generation_id=%s", row["id"])
@@ -741,10 +742,13 @@ def _left_for_the_next_scan(row: dict) -> Iterator[None]:
 
 
 @asynccontextmanager
-async def _failures_marked(client: Client, row: dict, clock: Clock) -> AsyncIterator[None]:
+async def _failures_marked(
+    client: Client, row: dict, clock: Clock, *, key_id: str | None = None
+) -> AsyncIterator[None]:
     """Turn anything raised while making a Generation into a `failed` row. Never raises.
 
-    When the failure can't be stored either, a scan fails the Generation later.
+    When the failure can't be stored either, a scan fails the Generation later. `key_id`
+    is the Provider Key it was sent with, when that is known.
     """
     generation_id = row["id"]
     brand_id = row["brand_id"]
@@ -754,7 +758,7 @@ async def _failures_marked(client: Client, row: dict, clock: Clock) -> AsyncIter
         except ProviderError as e:
             # First, so whoever sees the failure also sees the flag.
             if e.code == "VIDEO_NOT_AVAILABLE":
-                await asyncio.to_thread(_flag_key_without_video, client, row)
+                await asyncio.to_thread(_flag_key_without_video, client, row, key_id)
             await asyncio.to_thread(
                 _mark_failed, client, generation_id, e.code, e.user_message, clock.now()
             )
@@ -782,6 +786,8 @@ def _claim_video(
     Returns None when the Generation is no longer pending, so it has no work left.
     """
     api_key = read_secret(active_key["vault_secret_id"], client)
+    if not api_key:
+        raise ProviderError("NO_ACTIVE_KEY", VIDEO_KEY_UNREADABLE_MESSAGE)
     claimed = (
         client.table("generations")
         .update({"status": _PROCESSING, "sent_at": now.isoformat()})
@@ -819,8 +825,15 @@ def _start_image_of(run: VideoRun) -> InlineImage | None:
     image_id = run.row["start_image_generation_id"]
     if image_id is None:
         return None
-    image = _find_generation(run.client, run.brand, image_id)
-    return InlineImage(read_image(run.client, image), "image/png")
+    try:
+        image = _find_generation(run.client, run.brand, image_id)
+        return InlineImage(read_image(run.client, image), "image/png")
+    except (GenerationNotFoundError, StorageException) as exc:
+        # Deleting an image removes its file first.
+        if isinstance(exc, StorageException) and not _is_already_missing_storage_error(exc):
+            raise
+        code = "START_IMAGE_DELETED"
+        raise ProviderError(code, VIDEO_ERROR_MESSAGES[code]) from exc
 
 
 def _logo_of(client: Client, brand: OwnedBrand, row: dict) -> InlineImage | None:
@@ -1383,21 +1396,26 @@ def _touch_key(client: Client, key_id: str, now_iso: str) -> None:
         logger.warning("Failed to update last_used_at for key %s (non-critical)", key_id)
 
 
-def _flag_key_without_video(client: Client, row: dict) -> None:
-    """Remember that the Brand's Gemini key can't make videos.
+def _flag_key_without_video(client: Client, row: dict, key_id: str | None) -> None:
+    """Remember that a Gemini key can't make videos: the one with `key_id`.
 
-    A key added after the video started is a different one, so it stays unflagged.
+    After a restart nobody knows which key the video was sent with. Then it is the active
+    one, unless that was added after the video started.
     """
-    try:
-        (
-            client.table("provider_keys")
-            .update({"no_video_access_at": datetime.now(UTC).isoformat()})
-            .eq("brand_id", row["brand_id"])
+    flag = client.table("provider_keys").update(
+        {"no_video_access_at": datetime.now(UTC).isoformat()}
+    )
+    if key_id is not None:
+        flag = flag.eq("id", key_id)
+    else:
+        flag = (
+            flag.eq("brand_id", row["brand_id"])
             .eq("provider", row["provider"])
             .eq("is_active", True)
             .lt("created_at", row["created_at"])
-            .execute()
         )
+    try:
+        flag.execute()
     except Exception:  # noqa: BLE001 - best effort, logged
         logger.warning("could not flag the key without video access generation_id=%s", row["id"])
 

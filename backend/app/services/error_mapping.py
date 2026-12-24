@@ -23,10 +23,13 @@ VIDEO_ERROR_MESSAGES: dict[str, str] = {
     "TIMEOUT":               "This video took too long. Google didn't finish it within 10 minutes. Basar cancelled it. Try again.",
     "INTERRUPTED":           "This video was interrupted. Basar restarted before Google accepted it. Try again.",
     "STORAGE_FAILED":        "Basar couldn't save this video. Google made it, but copying it into Basar failed 3 times. Try again.",
+    "START_IMAGE_DELETED":   "This video didn't start. Its Start Image was deleted first. Choose another Start Image, then try again. You weren't charged.",
     "NO_ACTIVE_KEY":         "Basar couldn't collect this video from Google. This Brand no longer has an active Gemini Provider Key. Add or activate one on the Brand's Keys page, then try again.",
 }
 # Also TIMEOUT, for a video that never got its 10 minutes.
 VIDEO_CREATE_TIMEOUT_MESSAGE = "This video didn't start. Google took too long to accept it. Try again."
+# Also NO_ACTIVE_KEY, for a key that is there without its secret.
+VIDEO_KEY_UNREADABLE_MESSAGE = "This video didn't start. Basar can't read this Brand's Gemini Provider Key. Add the key again on the Brand's Keys page, then try again. You weren't charged."
 # Also LOGO_REQUIRED, for a Logo that was there when the video was asked for.
 VIDEO_LOGO_DELETED_MESSAGE = "This video didn't start. The Brand's Logo was deleted first. Upload a Logo on the Brand's Settings page, or choose another Logo Mode. You weren't charged."
 

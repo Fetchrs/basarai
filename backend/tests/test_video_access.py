@@ -12,7 +12,7 @@ from app.services.error_mapping import VIDEO_ERROR_MESSAGES
 from app.services.errors import NoVideoAccessError
 from app.services.providers.base import ProviderError
 from app.services.providers.gemini_omni import Interaction
-from tests.fakes import FakeBackground, FakeOmni, FakeSupabase, ago, mp4
+from tests.fakes import FakeBackground, FakeOmni, FakeSupabase, Restart, ago, mp4
 
 ALICE = User(id="user-alice", email="alice@example.com")
 NO_ACCESS = ProviderError("VIDEO_NOT_AVAILABLE", VIDEO_ERROR_MESSAGES["VIDEO_NOT_AVAILABLE"])
@@ -102,6 +102,66 @@ async def test_a_key_added_while_the_video_ran_is_not_flagged(db, brand, key):
     await _run(db, brand, omni)
 
     assert _flagged(db)[replacement[0]["id"]] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["when it is sent", "while it runs"])
+async def test_the_key_a_video_used_is_flagged_and_not_an_older_one_activated_meanwhile(
+    db, brand, fails
+):
+    paid = db.add_active_key(brand.id, "gemini", secret="paid-key")
+    free = db.add_active_key(brand.id, "gemini", secret="free-key")
+    rows = {row["id"]: row for row in db.rows("provider_keys")}
+    rows[paid["id"]]["is_active"] = False
+
+    def switch_to_the_paid_key(*_):
+        rows[free["id"]]["is_active"], rows[paid["id"]]["is_active"] = False, True
+
+    if fails == "when it is sent":
+        omni = FakeOmni(create_error=NO_ACCESS)
+        omni.on_create.side_effect = switch_to_the_paid_key
+    else:
+        omni = FakeOmni([Interaction("failed", NO_ACCESS)])
+        omni.on_get = switch_to_the_paid_key
+
+    await _run(db, brand, omni)
+
+    assert _flagged(db) == {paid["id"]: False, free["id"]: True}
+
+
+@pytest.mark.asyncio
+async def test_after_a_restart_the_active_key_is_flagged_if_it_is_older_than_the_video(
+    db, brand, key
+):
+    omni = FakeOmni([Interaction("failed", NO_ACCESS)])
+
+    def stop(_interaction_id):
+        raise Restart
+
+    omni.on_get = stop
+    with pytest.raises(Restart):
+        await _run(db, brand, omni)
+    omni.on_get = lambda _interaction_id: None
+
+    background = FakeBackground()
+    await generations.scan_generations(db, omni=omni, run_in_background=background)
+    await background.run_all()
+
+    assert _flagged(db) == {key["id"]: True}
+
+
+@pytest.mark.asyncio
+async def test_a_key_whose_secret_is_gone_fails_the_video_at_once_with_what_to_do(db, brand, key):
+    db.secrets.clear()
+    omni = FakeOmni()
+
+    row = await _run(db, brand, omni)
+
+    assert omni.requests == []
+    assert (row["status"], row["error_code"]) == ("failed", "NO_ACTIVE_KEY")
+    assert "Provider Key" in row["error_message"]
+    assert "Keys page" in row["error_message"]
+    assert "You weren't charged" in row["error_message"]
 
 
 @pytest.mark.asyncio
