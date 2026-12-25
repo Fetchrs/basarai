@@ -2,6 +2,8 @@ import logging
 
 import httpx
 
+from app.config import settings
+
 logger = logging.getLogger(__name__)
 
 
@@ -32,7 +34,7 @@ async def validate_gemini_key(api_key: str) -> tuple[bool | None, str | None]:
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.get(
-                "https://generativelanguage.googleapis.com/v1beta/models",
+                f"{settings.GOOGLE_API_URL}/v1beta/models",
                 headers={"x-goog-api-key": api_key},
                 params={"pageSize": "1"},
             )

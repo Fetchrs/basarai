@@ -13,6 +13,8 @@ class Settings(BaseSettings):
     ADMIN_EMAILS: str = ""
     # Public URL of the MCP endpoint. Agents' OAuth tokens must name it as their audience.
     MCP_RESOURCE_URL: str = "http://localhost:3001/mcp"
+    # Every call to Google goes here. The e2e tests point it at a fake Google.
+    GOOGLE_API_URL: str = "https://generativelanguage.googleapis.com"
     HOST: str = "127.0.0.1"
     PORT: int = 8000
     CORS_ORIGINS: str = "http://localhost:3001,http://127.0.0.1:3001,http://localhost,http://localhost:3000"

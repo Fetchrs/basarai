@@ -4,6 +4,7 @@ import logging
 from google import genai
 from google.genai import types as genai_types
 
+from app.config import settings
 from app.services.providers.base import ProviderError, ProviderResult
 
 logger = logging.getLogger(__name__)
@@ -19,7 +20,7 @@ def gemini_generate(
     logger.info("gemini_generate: model=%s aspect_ratio=%s", model, aspect_ratio)
     client = genai.Client(
         api_key=api_key,
-        http_options=genai_types.HttpOptions(timeout=120000),
+        http_options=genai_types.HttpOptions(base_url=settings.GOOGLE_API_URL, timeout=120000),
     )
     response = client.models.generate_content(
         model=model,

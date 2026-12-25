@@ -13,12 +13,13 @@ from typing import Literal
 
 import httpx
 
+from app.config import settings
 from app.services.error_mapping import VIDEO_ERROR_MESSAGES, classify_provider_error
 from app.services.providers.base import ProviderError
 
 logger = logging.getLogger(__name__)
 
-INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+INTERACTIONS_URL = f"{settings.GOOGLE_API_URL}/v1beta/interactions"
 REQUEST_TIMEOUT_SECONDS = 120.0
 # Google takes seconds to accept a prompt, and minutes when an image comes with it.
 CREATE_TIMEOUT_SECONDS = 240.0

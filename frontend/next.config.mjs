@@ -1,8 +1,9 @@
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 
 // Build-time destination. Standalone does not re-read next.config at start, so
-// this must match the container default BACKEND_PORT (8000).
-const BACKEND_ORIGIN = 'http://127.0.0.1:8000';
+// this must match the container default BACKEND_PORT (8000). The e2e tests run
+// their own backend, so they never reach one that uses real data.
+const BACKEND_ORIGIN = process.env.BACKEND_ORIGIN || 'http://127.0.0.1:8000';
 const remotePatterns = [];
 
 if (supabaseUrl) {
@@ -19,6 +20,8 @@ if (supabaseUrl) {
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
+  // The e2e tests build apart, so they can run beside `npm run dev`.
+  distDir: process.env.NEXT_DIST_DIR || '.next',
   images: {
     remotePatterns,
   },
