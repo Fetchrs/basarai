@@ -2,7 +2,7 @@
   "mcpServers": {
     "e2e": {
       "command": "npm",
-      "args": ["--prefix", "frontend", "exec", "--", "e2e", "mcp", "--config", "frontend/e2e.config.ts"]
+      "args": ["--prefix", "frontend", "exec", "--", "e2e", "mcp", "--config", "frontend/e2e.live.config.ts"]
     }
   }
 }

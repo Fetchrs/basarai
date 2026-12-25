@@ -21,11 +21,25 @@ Basar uses [e2e](https://e2e.com) to open the app and use it like a User does.
 **If a User can see the change, you are not done until you open Basar, try it yourself, and put the recording in the PR.** Try it on a build that contains the change. Record with `start_recording` and `stop_recording`, then attach the file `stop_recording` returns with `gh pr create --attach <file>` (or `gh pr edit --attach <file>` on an open PR). `--attach` needs `gh` 2.99.0 or newer; if yours is older, ask for an upgrade. The repo is public and recordings are not masked, so start recording after login and keep keys and private data off screen.
 
 - **Live browser:** the `e2e` MCP server in `.mcp.json`. Call `open_session` with a `path` such as `/login`. Type the password with `type_secret`, which keeps its value hidden.
-- **Tests:** `cd frontend && npm run test:e2e`. They live in `frontend/tests/*.e2e.ts`.
+- **Tests:** `cd frontend && npm run test:e2e`. They live in `frontend/tests/*.e2e.ts`. See "The e2e tests" below.
 - **Guide:** in `frontend/`, run `npx e2e guide mcp` before using the live browser and `npx e2e guide writing-tests` before writing a test. No model is configured, so write steps with `screen` and `expect`; `agent.*` steps fail.
 
-Start the app first; e2e does not start it. The default is `http://localhost:3001` (`make up`), which shows the code as of the last build. To see newer code, run `make restart`, or run the dev servers and set `APP_URL=http://localhost:3000`. The live browser reads `APP_URL` from the environment the agent was started in.
+Start the app before you use the live browser; e2e does not start it. The default is `http://localhost:3001` (`make up`), which shows the code as of the last build. To see newer code, run `make restart`, or run the dev servers and set `APP_URL=http://localhost:3000`. The live browser reads `APP_URL` from the environment the agent was started in.
 
 The test user's email and password go in `frontend/.env.e2e.local` (gitignored) as `BASAR_TEST_EMAIL` and `BASAR_TEST_PASSWORD`. A person fills them in; when they are blank, the login test fails with `AUTH_CREDENTIAL_UNAVAILABLE`, so ask for them.
 
-The test user works on real data: Brands are saved to the hosted Supabase project, and creating a Generation bills the Brand's own Provider account. Ask before creating a Generation.
+In the live browser, the test user works on real data: Brands are saved to the hosted Supabase project, and creating a Generation bills the Brand's own Provider account. Ask before creating a Generation.
+
+### The e2e tests
+
+`npm run test:e2e` starts a Basar of its own on port 3101, so it never touches real data or costs money. It uses:
+
+- an empty local Supabase, `basarai-e2e`, built from `supabase/migrations` and deleted after the run. It is apart from the `basarai` one that `supabase start` gives you.
+- a fake Google (`frontend/tests/services/fake-google.ts`), which returns a test picture or video and records each prompt.
+- the real Clerk test instance for sign-in, so it needs internet and the test user's password.
+
+It needs Docker running, the `supabase` CLI, `uv` and `ffmpeg`. Do not run it twice at the same time. When a test fails, read the logs in `frontend/.e2e/logs/`.
+
+GitHub Actions runs them on every pull request (`.github/workflows/e2e.yml`), with the repository secrets `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `BASAR_TEST_EMAIL` and `BASAR_TEST_PASSWORD`. GitHub gives no secrets to a pull request from a fork, so the job is skipped there: run the tests yourself before you merge one.
+
+There are two configs. `frontend/e2e.config.ts` runs the tests. `frontend/e2e.live.config.ts` is for the live browser on the real app, and has no tests, because they would bill a real Brand.
