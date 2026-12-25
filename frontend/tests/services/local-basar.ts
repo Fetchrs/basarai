@@ -8,6 +8,11 @@ import { fileURLToPath } from 'node:url'
 import { parseEnv, promisify } from 'node:util'
 import { defineService } from 'e2e'
 import { FAKE_GEMINI_KEY, startFakeGoogle } from './fake-google'
+import {
+  FAKE_OPENROUTER_KEY,
+  FAKE_OPENROUTER_KEY_WITHOUT_CREDITS,
+  startFakeOpenRouter,
+} from './fake-openrouter'
 
 export const APP_PORT = 3101
 const APP_ORIGIN = `http://localhost:${APP_PORT}`
@@ -89,8 +94,13 @@ async function isListening(port: number): Promise<boolean> {
 }
 
 async function startBackend(
-  { database, googleUrl, signal }:
-  { database: { url: string; secretKey: string }; googleUrl: string; signal: AbortSignal },
+  { database, googleUrl, openrouterUrl, signal }:
+  {
+    database: { url: string; secretKey: string }
+    googleUrl: string
+    openrouterUrl: string
+    signal: AbortSignal
+  },
 ) {
   const port = await freePort()
   const logPath = join(SCRATCH, 'logs/backend.log')
@@ -114,6 +124,7 @@ async function startBackend(
         SUPABASE_URL: database.url,
         SUPABASE_SECRET_KEY: database.secretKey,
         GOOGLE_API_URL: googleUrl,
+        OPENROUTER_API_URL: openrouterUrl,
         CLERK_ISSUER: await clerkIssuer(),
         CLERK_AUTHORIZED_PARTIES: APP_ORIGIN,
       } as unknown as NodeJS.ProcessEnv,
@@ -141,7 +152,7 @@ async function startBackend(
   return { url, stop }
 }
 
-/** Everything behind Basar's frontend: an empty database, a fake Google, and a backend on both. */
+/** Everything behind Basar's frontend: an empty database, fake Providers, and a backend on them. */
 export const localBasar = defineService({
   // The first run downloads Supabase's images and the backend's packages.
   startupTimeout: 600_000,
@@ -151,21 +162,28 @@ export const localBasar = defineService({
       throw new Error(`Port ${APP_PORT} is taken. Another e2e run would lose its database; wait for it to end.`)
     }
     const google = await startFakeGoogle()
+    const openrouter = await startFakeOpenRouter()
     try {
       const database = await startDatabase()
-      const backend = await startBackend({ database, googleUrl: google.url, signal })
+      const backend = await startBackend({
+        database, googleUrl: google.url, openrouterUrl: openrouter.url, signal,
+      })
       try {
         yield {
           supabaseUrl: database.url,
           backendUrl: backend.url,
           geminiKey: FAKE_GEMINI_KEY,
           googlePrompts: google.prompts,
+          openrouterKey: FAKE_OPENROUTER_KEY,
+          openrouterKeyWithoutCredits: FAKE_OPENROUTER_KEY_WITHOUT_CREDITS,
+          openrouterPrompts: openrouter.prompts,
         }
       } finally {
         await backend.stop()
       }
     } finally {
       await google.stop()
+      await openrouter.stop()
       await deleteDatabase()
     }
   },

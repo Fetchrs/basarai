@@ -24,6 +24,12 @@ describe('errorLink', () => {
     expect(errorLink('RATE_LIMITED', 'image', 'b1')).toBeNull()
   })
 
+  it('sends an empty OpenRouter account to where credits are added', () => {
+    expect(errorLink('OUT_OF_CREDITS', 'image', 'b1')).toEqual({
+      href: 'https://openrouter.ai/credits', label: 'Add credits',
+    })
+  })
+
   it('has no link when there is nowhere to go', () => {
     expect(errorLink('CONTENT_POLICY', 'video', 'b1')).toBeNull()
   })

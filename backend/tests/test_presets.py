@@ -74,6 +74,7 @@ def test_model_for_provider():
     assert MODEL_FOR_PROVIDER == {
         "openai": "gpt-image-2.6-sunburst",
         "gemini": "gemini-3-pro-image",
+        "openrouter": "bytedance-seed/seedream-5-5",
     }
 
 

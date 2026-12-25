@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 class ProviderEnum(str, Enum):
     openai = "openai"
     gemini = "gemini"
+    openrouter = "openrouter"
 
 
 class LogoModeEnum(str, Enum):

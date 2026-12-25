@@ -90,15 +90,15 @@ async def request_validation_exception_handler(
     request: Request, exc: RequestValidationError
 ):
     errors = exc.errors()
-    name_error = next(
+    field_error = next(
         (
-            error.get("msg")
+            error["msg"].removeprefix("Value error, ")
             for error in errors
-            if any(part == "name" for part in error.get("loc", []))
+            if any(part in ("name", "key") for part in error.get("loc", []))
         ),
         None,
     )
-    message = name_error or "Invalid request payload"
+    message = field_error or "Invalid request payload"
     return JSONResponse(
         status_code=400,
         content={

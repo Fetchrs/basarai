@@ -13,6 +13,7 @@ class GenerationStatusBreakdown(BaseModel):
 class GenerationProviderBreakdown(BaseModel):
     openai: int
     gemini: int
+    openrouter: int
 
 
 class GenerationKindBreakdown(BaseModel):

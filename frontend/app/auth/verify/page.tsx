@@ -86,7 +86,7 @@ export default function VerifyEmailLinkPage() {
       features={[
         { icon: Palette, label: 'Your kit, colors, and tone — remembered' },
         { icon: ImagePlus, label: 'Every image, sized for the platform' },
-        { icon: KeyRound, label: 'Bring your own OpenAI or Gemini key' },
+        { icon: KeyRound, label: 'Bring your own OpenAI, Gemini or OpenRouter key' },
       ]}
     >
       <Card className="shadow-sm">

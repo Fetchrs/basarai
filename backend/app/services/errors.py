@@ -8,6 +8,8 @@ a stable `code` and a message a User or Agent can act on.
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
+from app.services.presets import PROVIDER_LABELS
+
 
 class DomainError(Exception):
     def __init__(self, code: str, message: str):
@@ -52,7 +54,7 @@ class MissingProviderKeyError(DomainError):
     def __init__(self, provider: str):
         super().__init__(
             "NO_ACTIVE_KEY",
-            f"This Brand has no active {provider} Provider Key. "
+            f"This Brand has no active {PROVIDER_LABELS[provider]} Provider Key. "
             "Add or activate one on the Brand's Keys page.",
         )
 

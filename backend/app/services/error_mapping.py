@@ -7,6 +7,8 @@ ERROR_USER_MESSAGES: dict[str, str] = {
     "TIMEOUT":               "The request took too long to complete. Please try again.",
     "NETWORK":               "Could not reach the provider. Please check your connection and try again.",
     "EMPTY_RESPONSE":        "The provider returned no image. Please try again.",
+    "OUT_OF_CREDITS":        "Your OpenRouter account is out of credits. Add more at https://openrouter.ai/credits, then try again.",
+    "SPENDING_LIMIT_REACHED": "This OpenRouter key reached a spending limit. Raise the limit in your OpenRouter settings, or use another key.",
     "PROVIDER_CLIENT_ERROR": "The provider rejected this request. Please try again or adjust your prompt.",
     "PROVIDER_SERVER_ERROR": "The provider service is temporarily unavailable. Please try again.",
 }

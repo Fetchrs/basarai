@@ -2,6 +2,7 @@
 
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { PRESET_FILTER_GROUPS } from '@/lib/presets'
+import { PROVIDER_OPTIONS } from '@/lib/providers'
 import type { GenerationStatus } from '@/types'
 
 const STATUS_OPTIONS: { value: GenerationStatus; label: string }[] = [
@@ -48,8 +49,11 @@ export function HistoryFilters({
         className="h-10 rounded-md border border-input bg-background px-3 text-[13px] shadow-xs focus-visible:border-brand focus-visible:shadow-[0_0_0_3px_var(--brand-ring)] focus-visible:outline-none"
       >
         <option value="">All providers</option>
-        <option value="openai">OpenAI</option>
-        <option value="gemini">Gemini</option>
+        {PROVIDER_OPTIONS.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
       </select>
       <label htmlFor="history-preset" className="sr-only">
         Filter by preset

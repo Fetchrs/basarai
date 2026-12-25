@@ -98,7 +98,7 @@ async def test_generation_options_offer_only_platform_presets_the_database_accep
 
     options = result.structuredContent
     assert not result.isError
-    assert {p["id"] for p in options["providers"]} == {"openai", "gemini"}
+    assert {p["id"] for p in options["providers"]} == {"openai", "gemini", "openrouter"}
     assert {m["id"] for m in options["logo_modes"]} == {"none", "prompt", "watermark", "both"}
     presets = {p["id"]: p for p in options["platform_presets"]}
     assert presets["instagram_story"]["width"] == 1080
@@ -216,6 +216,31 @@ async def test_generate_image_returns_a_pending_generation_the_web_history_shows
     history = generations.list_generations(db, owned)
     assert [row["id"] for row in history.rows] == [started["id"]]
     assert history.rows[0]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_an_agent_makes_an_image_with_openrouter(db, brand, runtime, background):
+    db.add_active_key(brand["id"], "openrouter")
+
+    async with connect_agent(db, ALICE, runtime) as agent:
+        started = await agent.call_tool(
+            "generate_image", _generate_args(brand, provider="openrouter")
+        )
+        await background.run_all()
+        made = await agent.call_tool(
+            "get_generation",
+            {"brand_id": brand["id"], "generation_id": started.structuredContent["id"]},
+        )
+        history = await agent.call_tool(
+            "list_generations", {"brand_id": brand["id"], "provider": "openrouter"}
+        )
+
+    assert not started.isError, started.content
+    assert made.structuredContent["status"] == "succeeded"
+    assert made.structuredContent["provider"] == "openrouter"
+    assert [g["id"] for g in history.structuredContent["generations"]] == [
+        started.structuredContent["id"]
+    ]
 
 
 @pytest.mark.asyncio
@@ -460,7 +485,7 @@ async def test_a_video_without_a_gemini_key_is_a_tool_error_pointing_to_the_web_
         result = await agent.call_tool("generate_video", _video_args(brand))
 
     assert result.isError
-    assert "NO_ACTIVE_KEY: This Brand has no active gemini Provider Key." in result.content[0].text
+    assert "NO_ACTIVE_KEY: This Brand has no active Gemini Provider Key." in result.content[0].text
     assert "ask the User to do it there" in result.content[0].text
     assert db.rows("generations") == []
 
@@ -601,7 +626,7 @@ async def test_missing_provider_key_is_a_tool_error_pointing_to_the_web_app(db, 
 
     assert result.isError
     assert result.content[0].text.endswith(
-        "NO_ACTIVE_KEY: This Brand has no active gemini Provider Key. Add or activate one on "
+        "NO_ACTIVE_KEY: This Brand has no active Gemini Provider Key. Add or activate one on "
         "the Brand's Keys page. Provider Keys are managed only in the Basar web app: ask the "
         "User to do it there, then try again."
     )

@@ -2,6 +2,7 @@
 
 import type { Provider } from '@/types'
 import type { ActiveKeys } from '@/lib/active-keys'
+import { PROVIDER_OPTIONS } from '@/lib/providers'
 import { NoKeyNotice } from '@/components/generation/no-key-notice'
 import { Eyebrow } from '@/components/ui/eyebrow'
 import { SegmentedControl } from '@/components/ui/segmented-control'
@@ -17,10 +18,6 @@ interface ProviderSelectorProps {
 export function ProviderSelector({
   value, onChange, activeKeys, brandId, disabled,
 }: ProviderSelectorProps) {
-  const currentHasKey =
-    (value === 'openai' && activeKeys.openaiActive) ||
-    (value === 'gemini' && activeKeys.geminiActive)
-
   return (
     <div className="flex flex-col gap-2">
       <Eyebrow>Provider</Eyebrow>
@@ -29,12 +26,9 @@ export function ProviderSelector({
         value={value}
         onChange={onChange}
         disabled={disabled}
-        options={[
-          { value: 'openai', label: 'OpenAI' },
-          { value: 'gemini', label: 'Gemini' },
-        ]}
+        options={PROVIDER_OPTIONS}
       />
-      {!currentHasKey && <NoKeyNotice provider={value} brandId={brandId} />}
+      {!activeKeys.providers.includes(value) && <NoKeyNotice provider={value} brandId={brandId} />}
     </div>
   )
 }

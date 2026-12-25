@@ -10,10 +10,13 @@ export function errorLink(code: string, kind: GenerationKind, brandId: string): 
   if (code === 'INVALID_KEY') {
     return { href: `/${brandId}/keys`, label: 'Review your keys' }
   }
+  if (code === 'OUT_OF_CREDITS') {
+    return { href: 'https://openrouter.ai/credits', label: 'Add credits' }
+  }
   if (code === 'VIDEO_NOT_AVAILABLE') {
     return { href: 'https://aistudio.google.com/billing', label: 'Open AI Studio billing' }
   }
-  // Images can come from OpenAI, and their message doesn't mention AI Studio.
+  // Images can come from another Provider, and their message doesn't mention AI Studio.
   if (code === 'RATE_LIMITED' && kind === 'video') {
     return { href: 'https://aistudio.google.com/rate-limit', label: 'Open AI Studio limits' }
   }

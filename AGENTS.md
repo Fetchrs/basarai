@@ -36,6 +36,7 @@ In the live browser, the test user works on real data: Brands are saved to the h
 
 - an empty local Supabase, `basarai-e2e`, built from `supabase/migrations` and deleted after the run. It is apart from the `basarai` one that `supabase start` gives you.
 - a fake Google (`frontend/tests/services/fake-google.ts`), which returns a test picture or video and records each prompt.
+- a fake OpenRouter (`frontend/tests/services/fake-openrouter.ts`), which does the same for images. It also accepts a second key, for an account that is out of credits.
 - the real Clerk test instance for sign-in, so it needs internet and the test user's password.
 
 It needs Docker running, the `supabase` CLI, `uv` and `ffmpeg`. Do not run it twice at the same time. When a test fails, read the logs in `frontend/.e2e/logs/`.

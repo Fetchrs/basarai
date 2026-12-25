@@ -350,7 +350,7 @@ async def test_missing_provider_key_is_reported_before_anything_is_stored(db, br
     with pytest.raises(MissingProviderKeyError) as exc_info:
         await generations.start_generation(db, brand, _request(provider="gemini"))
 
-    assert "gemini" in exc_info.value.message
+    assert "Gemini" in exc_info.value.message
     assert db.rows("generations") == []
 
 

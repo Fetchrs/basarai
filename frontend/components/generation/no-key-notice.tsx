@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import type { Provider } from '@/types'
+import { PROVIDER_LABELS } from '@/lib/providers'
 import { Notice } from '@/components/ui/notice'
 
 interface NoKeyNoticeProps {
@@ -8,10 +9,9 @@ interface NoKeyNoticeProps {
 }
 
 export function NoKeyNotice({ provider, brandId }: NoKeyNoticeProps) {
-  const label = provider === 'openai' ? 'OpenAI' : 'Gemini'
   return (
     <Notice variant="warning">
-      No {label} key yet —{' '}
+      No {PROVIDER_LABELS[provider]} key yet —{' '}
       <Link
         href={`/${brandId}/keys`}
         className="font-medium underline underline-offset-2"

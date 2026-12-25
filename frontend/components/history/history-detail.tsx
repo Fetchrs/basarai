@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { ArrowLeft, Clapperboard, ImageIcon, Loader2 } from 'lucide-react'
 import { PLATFORM_PRESETS } from '@/lib/presets'
+import { PROVIDER_LABELS } from '@/lib/providers'
 import { makeVideoHref } from '@/lib/start-image'
 import { costEstimateText } from '@/lib/video'
 import type { GenerationDetail } from '@/types'
@@ -123,7 +124,7 @@ export function HistoryDetail({
             <KindIcon className="h-3 w-3" aria-hidden />
             {isVideo ? 'Video' : 'Image'}
           </Badge>
-          <Badge variant="muted" className="normal-case tracking-normal">{detail.provider}</Badge>
+          <Badge variant="muted" className="normal-case tracking-normal">{PROVIDER_LABELS[detail.provider]}</Badge>
           <Badge variant="muted" className="normal-case tracking-normal">{preset?.label ?? detail.platform_preset}</Badge>
           <Badge
             variant={STATUS_BADGE_VARIANT[detail.status]}
