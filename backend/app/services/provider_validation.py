@@ -65,6 +65,12 @@ async def validate_openrouter_key(api_key: str) -> tuple[bool | None, str | None
                 headers={"Authorization": f"Bearer {api_key}"},
             )
             if resp.status_code == 200:
+                if resp.json()["data"].get("is_management_key"):
+                    reason = (
+                        "This is a management key, which can't make images. "
+                        "Create a standard key in OpenRouter."
+                    )
+                    return (False, reason)
                 return (True, None)
             if resp.status_code in (401, 403):
                 try:

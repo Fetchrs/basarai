@@ -78,6 +78,8 @@ def _refusal(status: int, metadata: dict) -> ProviderError | None:
         code = "OUT_OF_CREDITS"
     elif metadata.get("error_type") in _CONTENT_REFUSALS or "flagged_input" in metadata:
         code = "CONTENT_POLICY"
+    elif metadata.get("error_type") == "permission_denied":
+        code = "PROVIDER_CLIENT_ERROR"
     else:
         return None
     return ProviderError(code, ERROR_USER_MESSAGES[code])

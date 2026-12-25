@@ -27,7 +27,7 @@ class AddKeyRequest(BaseModel):
             raise ValueError("Key cannot be empty")
         # Keys are sent in a header, which takes nothing else.
         if any(not "!" <= char <= "~" for char in v):
-            raise ValueError("This doesn't look like an API key. Copy it again, without spaces.")
+            raise ValueError("This key can't be used. Copy it again, without spaces.")
         return v
 
     @field_validator("label")

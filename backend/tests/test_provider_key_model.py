@@ -29,5 +29,5 @@ def test_the_user_reads_what_is_wrong_with_the_key():
 
     assert response.status_code == 400
     assert response.json()["error"]["message"] == (
-        "This doesn't look like an API key. Copy it again, without spaces."
+        "This key can't be used. Copy it again, without spaces."
     )

@@ -117,6 +117,16 @@ async def test_a_key_openrouter_refuses_is_invalid_with_its_reason(openrouter, s
 
 
 @pytest.mark.asyncio
+async def test_a_management_key_is_invalid_because_it_cannot_make_images(openrouter):
+    openrouter.body = {"data": {"is_management_key": True}}
+
+    valid, reason = await validate_provider_key("openrouter", KEY)
+
+    assert valid is False
+    assert "management key" in reason
+
+
+@pytest.mark.asyncio
 async def test_a_key_is_not_called_invalid_when_openrouter_is_down(openrouter):
     openrouter.refuse(502, "Bad gateway")
 
@@ -211,6 +221,8 @@ async def test_a_spent_limit_is_not_called_out_of_credits(openrouter, db, status
         (403, "Input was flagged.", {"reasons": ["violence"], "flagged_input": "x"}, "CONTENT_POLICY"),
         (403, "Declined.", {"error_type": "content_policy_violation"}, "CONTENT_POLICY"),
         (403, "Declined.", {"error_type": "refusal"}, "CONTENT_POLICY"),
+        # The key is fine; a guardrail stopped the request.
+        (403, "Blocked.", {"error_type": "permission_denied"}, "PROVIDER_CLIENT_ERROR"),
         (429, "Slow down.", {}, "RATE_LIMITED"),
         (502, "Bad gateway", {}, "PROVIDER_SERVER_ERROR"),
     ],

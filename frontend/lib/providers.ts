@@ -6,6 +6,7 @@ export const PROVIDER_LABELS: Record<Provider, string> = {
   openrouter: 'OpenRouter',
 }
 
-export const PROVIDERS = Object.keys(PROVIDER_LABELS) as Provider[]
-
-export const PROVIDER_OPTIONS = PROVIDERS.map((value) => ({ value, label: PROVIDER_LABELS[value] }))
+export const PROVIDER_OPTIONS = (Object.keys(PROVIDER_LABELS) as Provider[]).map((value) => ({
+  value,
+  label: PROVIDER_LABELS[value],
+}))
