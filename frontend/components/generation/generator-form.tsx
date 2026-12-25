@@ -25,25 +25,19 @@ interface GeneratorFormProps {
 
 export function GeneratorForm({ brandId, brandName, brandHasLogo }: GeneratorFormProps) {
   const [prompt, setPrompt] = useState('')
-  const [provider, setProvider] = useState<Provider>('openai')
+  const [pickedProvider, setPickedProvider] = useState<Provider | null>(null)
   const [preset, setPreset] = useState<ImagePreset>('instagram_post')
   const [logoMode, setLogoMode] = useState<LogoMode>('none')
-  const [providerInitialized, setProviderInitialized] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [downloadError, setDownloadError] = useState<string | null>(null)
 
-  const { activeKeys, loading: keysLoading } = useActiveKeys(brandId)
+  const { activeKeys } = useActiveKeys(brandId)
+  const provider = pickedProvider ?? defaultProvider(activeKeys)
   const { state, generate, reset } = useGenerate(brandId, 'generate')
 
   useEffect(() => {
-    setProviderInitialized(false)
+    setPickedProvider(null)
   }, [brandId])
-
-  useEffect(() => {
-    if (keysLoading || providerInitialized) return
-    setProvider(defaultProvider(activeKeys))
-    setProviderInitialized(true)
-  }, [keysLoading, activeKeys, providerInitialized])
 
   const trimmedLen = prompt.trim().length
   const submitting = state.status === 'submitting'
@@ -114,7 +108,7 @@ export function GeneratorForm({ brandId, brandName, brandHasLogo }: GeneratorFor
           <div className="grid gap-3 sm:grid-cols-2">
             <ProviderSelector
               value={provider}
-              onChange={setProvider}
+              onChange={setPickedProvider}
               activeKeys={activeKeys}
               brandId={brandId}
               disabled={submitting}

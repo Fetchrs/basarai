@@ -43,13 +43,16 @@ async def openrouter_generate(
         )
     request_id = response.headers.get("x-generation-id")
     if response.status_code >= 400:
+        metadata = _error_metadata(response)
+        # Not the whole body: a moderation answer quotes the prompt.
         logger.error(
-            "openrouter_generate http error: status=%s request_id=%s body=%s",
+            "openrouter_generate http error: status=%s request_id=%s limit_source=%s error_type=%s",
             response.status_code,
             request_id,
-            response.text[:1000],
+            metadata.get("limit_source"),
+            metadata.get("error_type"),
         )
-        refusal = _refusal(response)
+        refusal = _refusal(response.status_code, metadata)
         if refusal is not None:
             raise refusal
     response.raise_for_status()
@@ -62,17 +65,16 @@ async def openrouter_generate(
     return ProviderResult(image_bytes=base64.b64decode(b64), request_id=request_id)
 
 
-def _refusal(response: httpx.Response) -> ProviderError | None:
+def _refusal(status: int, metadata: dict) -> ProviderError | None:
     """What OpenRouter's own 402 and 403 answers mean, or None for an ordinary HTTP error."""
-    if response.status_code not in (402, 403):
+    if status not in (402, 403):
         return None
-    metadata = _error_metadata(response)
     limit_source = metadata.get("limit_source")
     if limit_source in _SPENDING_LIMITS:
         code = "SPENDING_LIMIT_REACHED"
     elif limit_source == _HELD_CREDITS:
         code = "RATE_LIMITED"
-    elif response.status_code == 402:
+    elif status == 402:
         code = "OUT_OF_CREDITS"
     elif metadata.get("error_type") in _CONTENT_REFUSALS or "flagged_input" in metadata:
         code = "CONTENT_POLICY"

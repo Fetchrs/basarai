@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { Browser } from '@e2e-dev/web'
 import { expect, type App, type Screen } from 'e2e'
 import { SIGNED_IN, createBrand, test, uniqueName } from './fixtures'
@@ -92,6 +93,26 @@ test.describe('Generations', { session: SIGNED_IN }, () => {
 
     await app.open(`${brandPath}/history?provider=openrouter`)
     await expect(screen.getByRole('link', `Image for Instagram Story: ${prompt}`)).toBeVisible()
+  })
+
+  test('a Provider picked while the keys still load stays picked', async ({ app, browser, screen, services }) => {
+    const prompt = uniqueName('A tram in the rain')
+    const page = { app, browser, screen }
+    const brandPath = await brandWithKey(page, 'Gemini', services.basar.geminiKey)
+    await addKey(page, brandPath, 'OpenRouter', services.basar.openrouterKey)
+    await browser.route('**/api/brands/*/keys', async (route) => {
+      await sleep(3_000)
+      await route.continue()
+    })
+    const keysLoaded = browser.waitForResponse('**/api/brands/*/keys')
+
+    await app.open(brandPath)
+    await screen.getByRole('radio', 'OpenRouter').tap()
+    await keysLoaded
+    await makeImage(screen, prompt)
+
+    const sent = (await services.basar.openrouterPrompts()).filter((text) => text.includes(prompt))
+    expect(sent).toHaveLength(1)
   })
 
   test('a key OpenRouter refuses shows as Invalid with its reason', async ({ app, browser, screen }) => {

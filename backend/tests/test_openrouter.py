@@ -126,6 +126,15 @@ async def test_a_key_is_not_called_invalid_when_openrouter_is_down(openrouter):
     assert reason
 
 
+@pytest.mark.asyncio
+async def test_a_failed_key_check_never_logs_the_key(openrouter, caplog):
+    # httpx quotes a header it can't send, and the key is in that header.
+    assert (await validate_provider_key("openrouter", "sk-or-\nsecret"))[0] is None
+
+    assert "OpenRouter validation request failed" in caplog.text
+    assert "secret" not in caplog.text
+
+
 # The image
 
 
@@ -212,3 +221,13 @@ async def test_other_refusals_keep_the_codes_users_know(
     openrouter.refuse(status, message, **metadata)
 
     assert (await _make_image(db))["error_code"] == code
+
+
+@pytest.mark.asyncio
+async def test_a_flagged_prompt_stays_out_of_the_logs(openrouter, db, caplog):
+    openrouter.refuse(403, "Input was flagged.", reasons=["x"], flagged_input="private words")
+
+    await _make_image(db)
+
+    assert "status=403" in caplog.text
+    assert "private words" not in caplog.text

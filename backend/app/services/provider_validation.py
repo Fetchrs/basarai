@@ -6,6 +6,8 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
+# The checks log only the type of an httpx error: its text can quote the header with the key.
+
 
 async def validate_openai_key(api_key: str) -> tuple[bool | None, str | None]:
     try:
@@ -25,8 +27,8 @@ async def validate_openai_key(api_key: str) -> tuple[bool | None, str | None]:
             return (False, f"Unexpected status code: {resp.status_code}")
     except httpx.TimeoutException:
         return (None, "Provider API timed out")
-    except httpx.HTTPError:
-        logger.exception("OpenAI validation request failed")
+    except httpx.HTTPError as exc:
+        logger.error("OpenAI validation request failed: %s", type(exc).__name__)
         return (None, "Provider API request failed")
 
 
@@ -50,8 +52,8 @@ async def validate_gemini_key(api_key: str) -> tuple[bool | None, str | None]:
             return (False, f"Unexpected status code: {resp.status_code}")
     except httpx.TimeoutException:
         return (None, "Provider API timed out")
-    except httpx.HTTPError:
-        logger.exception("Gemini validation request failed")
+    except httpx.HTTPError as exc:
+        logger.error("Gemini validation request failed: %s", type(exc).__name__)
         return (None, "Provider API request failed")
 
 
@@ -73,8 +75,8 @@ async def validate_openrouter_key(api_key: str) -> tuple[bool | None, str | None
             return (None, f"Unexpected status code: {resp.status_code}")
     except httpx.TimeoutException:
         return (None, "Provider API timed out")
-    except httpx.HTTPError:
-        logger.exception("OpenRouter validation request failed")
+    except httpx.HTTPError as exc:
+        logger.error("OpenRouter validation request failed: %s", type(exc).__name__)
         return (None, "Provider API request failed")
 
 
