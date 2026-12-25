@@ -10,7 +10,8 @@ import { AddKeyModal } from '@/components/keys/add-key-modal'
 import { Button } from '@/components/ui/button'
 import { Notice } from '@/components/ui/notice'
 import { apiRequest } from '@/lib/api'
-import { ProviderKey, ValidateKeyResponse } from '@/types'
+import { PROVIDER_LABELS } from '@/lib/providers'
+import type { Provider, ProviderKey, ValidateKeyResponse } from '@/types'
 
 export default function KeysPage() {
   const params = useParams()
@@ -18,7 +19,7 @@ export default function KeysPage() {
   const { keys, loading, error, refetch } = useKeys(brandId)
 
   const [showAddModal, setShowAddModal] = useState(false)
-  const [addModalProvider, setAddModalProvider] = useState<'openai' | 'gemini'>('openai')
+  const [provider, setProvider] = useState<Provider>('openai')
   const [validatingKeyId, setValidatingKeyId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
@@ -59,9 +60,9 @@ export default function KeysPage() {
     }
   }
 
-  const handleAddClick = (provider: 'openai' | 'gemini') => {
-    setAddModalProvider(provider)
-    setShowAddModal(true)
+  const handleKeyAdded = (addedProvider: Provider) => {
+    setProvider(addedProvider)
+    refetch()
   }
 
   if (loading) {
@@ -76,7 +77,7 @@ export default function KeysPage() {
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-4">
         <h1 className="text-[30px] font-semibold leading-[1.16] tracking-tight">Keys</h1>
-        <Button type="button" onClick={() => handleAddClick('openai')}>
+        <Button type="button" onClick={() => setShowAddModal(true)}>
           <Plus className="h-4 w-4" />
           Add key
         </Button>
@@ -84,15 +85,15 @@ export default function KeysPage() {
 
       {actionError && <Notice variant="danger">{actionError}</Notice>}
 
-      <ProviderTabs keys={keys}>
-        {(filteredKeys, activeProvider) => (
+      <ProviderTabs keys={keys} value={provider} onChange={setProvider}>
+        {(filteredKeys) => (
           <div className="space-y-2.5">
             {filteredKeys.length === 0 ? (
               <Notice variant="warning">
-                No {activeProvider === 'openai' ? 'OpenAI' : 'Gemini'} key yet —{' '}
+                No {PROVIDER_LABELS[provider]} key yet —{' '}
                 <button
                   type="button"
-                  onClick={() => handleAddClick(activeProvider)}
+                  onClick={() => setShowAddModal(true)}
                   className="font-medium underline underline-offset-2"
                 >
                   Add one
@@ -119,8 +120,8 @@ export default function KeysPage() {
         brandId={brandId}
         open={showAddModal}
         onOpenChange={setShowAddModal}
-        onKeyAdded={refetch}
-        defaultProvider={addModalProvider}
+        onKeyAdded={handleKeyAdded}
+        defaultProvider={provider}
       />
     </div>
   )

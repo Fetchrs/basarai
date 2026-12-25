@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react'
 import { Eye, EyeOff } from 'lucide-react'
 import { apiRequest } from '@/lib/api'
-import { ProviderKey } from '@/types'
+import { PROVIDER_OPTIONS } from '@/lib/providers'
+import type { Provider, ProviderKey } from '@/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -17,12 +18,18 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 
+const KEY_PLACEHOLDERS: Record<Provider, string> = {
+  openai: 'sk-…',
+  gemini: 'AI…',
+  openrouter: 'sk-or-…',
+}
+
 interface AddKeyModalProps {
   brandId: string
   open: boolean
   onOpenChange: (open: boolean) => void
-  onKeyAdded: () => void
-  defaultProvider?: string
+  onKeyAdded: (provider: Provider) => void
+  defaultProvider: Provider
 }
 
 export function AddKeyModal({
@@ -32,9 +39,7 @@ export function AddKeyModal({
   onKeyAdded,
   defaultProvider,
 }: AddKeyModalProps) {
-  const [provider, setProvider] = useState<'openai' | 'gemini'>(
-    defaultProvider === 'openai' || defaultProvider === 'gemini' ? defaultProvider : 'openai'
-  )
+  const [provider, setProvider] = useState<Provider>(defaultProvider)
   const [key, setKey] = useState('')
   const [label, setLabel] = useState('')
   const [makeActive, setMakeActive] = useState(true)
@@ -43,10 +48,7 @@ export function AddKeyModal({
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!open) return
-    if (defaultProvider === 'openai' || defaultProvider === 'gemini') {
-      setProvider(defaultProvider)
-    }
+    if (open) setProvider(defaultProvider)
   }, [open, defaultProvider])
 
   const handleOpenChange = (newOpen: boolean) => {
@@ -74,7 +76,7 @@ export function AddKeyModal({
           make_active: makeActive,
         }),
       })
-      onKeyAdded()
+      onKeyAdded(provider)
       handleOpenChange(false)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to add key')
@@ -98,10 +100,7 @@ export function AddKeyModal({
             <SegmentedControl
               value={provider}
               onChange={setProvider}
-              options={[
-                { value: 'openai', label: 'OpenAI' },
-                { value: 'gemini', label: 'Gemini' },
-              ]}
+              options={PROVIDER_OPTIONS}
             />
           </div>
 
@@ -113,7 +112,7 @@ export function AddKeyModal({
                 type={showKey ? 'text' : 'password'}
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
-                placeholder={provider === 'openai' ? 'sk-…' : 'AI…'}
+                placeholder={KEY_PLACEHOLDERS[provider]}
                 required
                 className="pr-10 font-mono text-[13px]"
               />

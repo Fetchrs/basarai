@@ -22,7 +22,7 @@ A **Brand**'s own API key for a **Provider**, kept secret by Basar and never sho
 _Avoid_: API key (ambiguous), credential, token
 
 **Provider**:
-An outside generation service a **Brand** brings its own account for: OpenAI (images) or Gemini (images and videos).
+An outside generation service a **Brand** brings its own account for: OpenAI (images), Gemini (images and videos) or OpenRouter (images).
 _Avoid_: Model, vendor, engine
 
 ### Generations

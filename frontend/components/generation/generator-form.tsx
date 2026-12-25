@@ -11,8 +11,10 @@ import { ProviderSelector } from '@/components/generation/provider-selector'
 import { CanvasStage } from '@/components/generation/canvas-stage'
 import { ErrorMessage, UnreachableNotice } from '@/components/generation/error-message'
 import { Button } from '@/components/ui/button'
+import { defaultProvider } from '@/lib/active-keys'
 import { downloadFile } from '@/lib/download'
 import { PLATFORM_PRESETS } from '@/lib/presets'
+import { PROVIDER_LABELS } from '@/lib/providers'
 import type { ImagePreset, LogoMode, Provider } from '@/types'
 
 interface GeneratorFormProps {
@@ -39,28 +41,17 @@ export function GeneratorForm({ brandId, brandName, brandHasLogo }: GeneratorFor
 
   useEffect(() => {
     if (keysLoading || providerInitialized) return
-    if (activeKeys.openaiActive && !activeKeys.geminiActive) {
-      setProvider('openai')
-    } else if (!activeKeys.openaiActive && activeKeys.geminiActive) {
-      setProvider('gemini')
-    } else if (activeKeys.openaiActive && activeKeys.geminiActive) {
-      setProvider('gemini')
-    } else {
-      setProvider('openai')
-    }
+    setProvider(defaultProvider(activeKeys))
     setProviderInitialized(true)
   }, [keysLoading, activeKeys, providerInitialized])
 
   const trimmedLen = prompt.trim().length
   const submitting = state.status === 'submitting'
-  const hasActiveKey =
-    (provider === 'openai' && activeKeys.openaiActive) ||
-    (provider === 'gemini' && activeKeys.geminiActive)
   const generateDisabled =
     submitting ||
     trimmedLen < 3 ||
     trimmedLen > 4000 ||
-    !hasActiveKey
+    !activeKeys.providers.includes(provider)
 
   const presetInfo = PLATFORM_PRESETS[preset]
   const canvasStatus =
@@ -166,7 +157,7 @@ export function GeneratorForm({ brandId, brandName, brandHasLogo }: GeneratorFor
         />
         <div className="flex items-center justify-between gap-3">
           <p className="font-mono text-[12px] text-muted-foreground">
-            {presetInfo.width} × {presetInfo.height} · {presetInfo.label} · {result?.provider ?? provider}
+            {presetInfo.width} × {presetInfo.height} · {presetInfo.label} · {PROVIDER_LABELS[result?.provider ?? provider]}
           </p>
           <Button
             type="button"

@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 /** The only key the fake accepts. The real Google would refuse it. */
 export const FAKE_GEMINI_KEY = 'e2e-fake-gemini-key'
 
-interface Answer {
+export interface Answer {
   status: number
   body: unknown
 }
@@ -26,13 +26,35 @@ const refuse = (status: number, code: string, message: string): Answer => ({
 const textOf = (parts: Part[]) => parts.map((part) => part.text ?? '').join('')
 
 /** One frame, or one second, of ffmpeg's test picture. */
-async function testMedia(size: string, output: string[]): Promise<string> {
+export async function testMedia(size: string, output: string[]): Promise<string> {
   const { stdout } = await promisify(execFile)(
     'ffmpeg',
     ['-v', 'error', '-f', 'lavfi', '-i', `testsrc=size=${size}:rate=10:duration=1`, ...output, 'pipe:1'],
     { encoding: 'buffer', maxBuffer: 50_000_000 },
   )
   return stdout.toString('base64')
+}
+
+/** A server on this machine that gives `answer` to each request, or `failed` when that throws. */
+export async function serveAnswers(
+  answer: (request: IncomingMessage) => Promise<Answer>,
+  failed: (error: unknown) => Answer,
+) {
+  const server = createServer(async (request, response) => {
+    const { status, body } = await answer(request).catch(failed)
+    response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    async stop() {
+      server.close()
+      server.closeAllConnections()
+      await once(server, 'close')
+    },
+  }
 }
 
 /** Answers the Google calls Basar makes: checking a key, making an image, making a video. */
@@ -82,23 +104,10 @@ export async function startFakeGoogle() {
     return refuse(404, 'not_found', `The fake Google has no answer for ${route}`)
   }
 
-  const server = createServer(async (request, response) => {
-    const { status, body } = await answer(request).catch((error) =>
-      refuse(500, 'internal', String(error)),
-    )
-    response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
-  })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-
+  const server = await serveAnswers(answer, (error) => refuse(500, 'internal', String(error)))
   return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    ...server,
     /** Every prompt that asked for an image or a video. */
     prompts: () => [...prompts],
-    async stop() {
-      server.close()
-      server.closeAllConnections()
-      await once(server, 'close')
-    },
   }
 }

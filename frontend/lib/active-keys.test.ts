@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { activeKeysOf, videoBlock } from './active-keys'
-import type { ProviderKey } from '@/types'
+import { activeKeysOf, defaultProvider, videoBlock } from './active-keys'
+import type { Provider, ProviderKey } from '@/types'
 
 function key(overrides: Partial<ProviderKey>): ProviderKey {
   return {
@@ -23,27 +23,46 @@ const FLAGGED = '2026-12-24T10:00:00Z'
 describe('activeKeysOf', () => {
   it('has nothing without keys', () => {
     expect(activeKeysOf([])).toEqual({
-      openaiActive: false, geminiActive: false, geminiKeyIdWithoutVideo: null,
+      providers: [], geminiKeyIdWithoutVideo: null,
     })
   })
 
   it('ignores inactive keys, flagged or not', () => {
     expect(activeKeysOf([key({ is_active: false, no_video_access_at: FLAGGED })])).toEqual({
-      openaiActive: false, geminiActive: false, geminiKeyIdWithoutVideo: null,
+      providers: [], geminiKeyIdWithoutVideo: null,
     })
   })
 
   it('names the active Gemini key that is flagged', () => {
     const keys = [key({ id: 'old', is_active: false }), key({ id: 'new', no_video_access_at: FLAGGED })]
     expect(activeKeysOf(keys)).toEqual({
-      openaiActive: false, geminiActive: true, geminiKeyIdWithoutVideo: 'new',
+      providers: ['gemini'], geminiKeyIdWithoutVideo: 'new',
     })
   })
 
-  it('has both Providers when both keys are active', () => {
+  it('has every Provider with an active key', () => {
     expect(activeKeysOf([key({}), key({ id: 'k2', provider: 'openai' })])).toEqual({
-      openaiActive: true, geminiActive: true, geminiKeyIdWithoutVideo: null,
+      providers: ['gemini', 'openai'], geminiKeyIdWithoutVideo: null,
     })
+  })
+})
+
+describe('defaultProvider', () => {
+  const chosen = (...providers: Provider[]) => defaultProvider({ providers, geminiKeyIdWithoutVideo: null })
+
+  it('is the only Provider with an active key', () => {
+    expect(chosen('openai')).toBe('openai')
+    expect(chosen('gemini')).toBe('gemini')
+    expect(chosen('openrouter')).toBe('openrouter')
+  })
+
+  it('stays what it was for a Brand that adds OpenRouter to other keys', () => {
+    expect(chosen('openrouter', 'openai')).toBe('openai')
+    expect(chosen('openrouter', 'openai', 'gemini')).toBe('gemini')
+  })
+
+  it('is OpenAI without keys', () => {
+    expect(chosen()).toBe('openai')
   })
 })
 
@@ -54,8 +73,8 @@ describe('videoBlock', () => {
     expect(videoBlock({ activeKeys: activeKeysOf([key({})]), ...loaded })).toBeNull()
   })
 
-  it('names a missing Gemini key', () => {
-    const activeKeys = activeKeysOf([key({ provider: 'openai' })])
+  it.each<Provider>(['openai', 'openrouter'])('names a missing Gemini key beside %s', (provider) => {
+    const activeKeys = activeKeysOf([key({ provider })])
     expect(videoBlock({ activeKeys, ...loaded })).toBe('no_key')
   })
 

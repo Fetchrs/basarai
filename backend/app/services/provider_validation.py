@@ -55,10 +55,35 @@ async def validate_gemini_key(api_key: str) -> tuple[bool | None, str | None]:
         return (None, "Provider API request failed")
 
 
+async def validate_openrouter_key(api_key: str) -> tuple[bool | None, str | None]:
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.get(
+                f"{settings.OPENROUTER_API_URL}/api/v1/key",
+                headers={"Authorization": f"Bearer {api_key}"},
+            )
+            if resp.status_code == 200:
+                return (True, None)
+            if resp.status_code in (401, 403):
+                try:
+                    message = resp.json()["error"]["message"]
+                except (ValueError, KeyError, TypeError):
+                    message = "Invalid API key"
+                return (False, message)
+            return (None, f"Unexpected status code: {resp.status_code}")
+    except httpx.TimeoutException:
+        return (None, "Provider API timed out")
+    except httpx.HTTPError:
+        logger.exception("OpenRouter validation request failed")
+        return (None, "Provider API request failed")
+
+
 async def validate_provider_key(provider: str, api_key: str) -> tuple[bool | None, str | None]:
     logger.debug("Validating %s key", provider)
     if provider == "openai":
         return await validate_openai_key(api_key)
     if provider == "gemini":
         return await validate_gemini_key(api_key)
+    if provider == "openrouter":
+        return await validate_openrouter_key(api_key)
     return (False, f"Unsupported provider: {provider}")

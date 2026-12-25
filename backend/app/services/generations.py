@@ -69,6 +69,7 @@ from app.services.presets import (
     MODEL_FOR_PROVIDER,
     PLATFORM_PRESETS,
     PRESET_TO_ASPECT_RATIO,
+    PROVIDER_LABELS,
     VIDEO_LENGTHS_SECONDS,
     VIDEO_MODEL,
     PresetSpec,
@@ -88,6 +89,7 @@ from app.services.providers.gemini_omni import (
     InputRefusedError,
 )
 from app.services.providers.openai_image import openai_generate
+from app.services.providers.openrouter_image import openrouter_generate
 from app.services.watermark import apply_watermark
 
 logger = logging.getLogger(__name__)
@@ -130,7 +132,6 @@ _MOST_FILES_LISTED_AT_ONCE = 1000
 # How many Generations one User may have in progress at once, across all their Brands.
 IN_PROGRESS_LIMIT = 3
 
-_PROVIDER_LABELS = {ProviderEnum.openai: "OpenAI", ProviderEnum.gemini: "Gemini"}
 _LOGO_MODE_LABELS = {
     LogoModeEnum.none: "Leave the Logo out",
     LogoModeEnum.prompt: "Describe the Logo in the prompt",
@@ -204,7 +205,7 @@ _videos_in_hand: set[str] = set()
 def generation_options() -> GenerationOptions:
     """The values a Generation accepts, the same for every Brand."""
     return GenerationOptions(
-        providers=[Choice(id=p.value, label=_PROVIDER_LABELS[p]) for p in ProviderEnum],
+        providers=[Choice(id=p.value, label=PROVIDER_LABELS[p.value]) for p in ProviderEnum],
         platform_presets=[
             PlatformPresetChoice(id=preset_id, **preset._asdict())
             for preset_id, preset in PLATFORM_PRESETS.items()
@@ -235,6 +236,13 @@ async def call_provider(
             return await asyncio.wait_for(
                 openai_generate(
                     api_key=api_key, prompt=prompt, width=width, height=height, model=model
+                ),
+                timeout=PROVIDER_TIMEOUT_SECONDS,
+            )
+        if provider is ProviderEnum.openrouter:
+            return await asyncio.wait_for(
+                openrouter_generate(
+                    api_key=api_key, prompt=prompt, aspect_ratio=aspect_ratio, model=model
                 ),
                 timeout=PROVIDER_TIMEOUT_SECONDS,
             )

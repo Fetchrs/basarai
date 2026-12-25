@@ -2,6 +2,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, field_validator
 
+from app.models.generation import ProviderEnum
+
 
 class AddKeyRequest(BaseModel):
     provider: str
@@ -12,8 +14,9 @@ class AddKeyRequest(BaseModel):
     @field_validator("provider")
     @classmethod
     def validate_provider(cls, v: str) -> str:
-        if v not in ("openai", "gemini"):
-            raise ValueError("Provider must be 'openai' or 'gemini'")
+        providers = [provider.value for provider in ProviderEnum]
+        if v not in providers:
+            raise ValueError(f"Provider must be one of: {', '.join(providers)}")
         return v
 
     @field_validator("key")

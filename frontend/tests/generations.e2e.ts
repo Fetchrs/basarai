@@ -5,18 +5,28 @@ import { SIGNED_IN, createBrand, test, uniqueName } from './fixtures'
 type Page = { app: App; browser: Browser; screen: Screen }
 
 test.describe('Generations', { session: SIGNED_IN }, () => {
-  /** A new Brand with a Gemini key. Returns the address of its page, where Generations are made. */
-  async function brandWithGeminiKey({ app, browser, screen }: Page, geminiKey: string) {
-    await createBrand({ app, screen }, uniqueName('Nile Coffee'))
-    const brandPath = new URL(await browser.url()).pathname
-
+  async function addKey(
+    { app, screen }: Pick<Page, 'app' | 'screen'>, brandPath: string, provider: string, key: string,
+  ) {
     await app.open(`${brandPath}/keys`)
     await screen.getByRole('button', 'Add key').tap()
     const dialog = screen.getByRole('dialog')
-    await dialog.getByRole('radio', 'Gemini').tap()
-    await dialog.getByLabel('API key').fill(geminiKey)
+    await dialog.getByRole('radio', provider).tap()
+    await dialog.getByLabel('API key').fill(key)
     await dialog.getByRole('button', 'Add key').tap()
-    await screen.getByRole('radio', 'Gemini (1)').waitFor()
+    await screen.getByRole('radio', `${provider} (1)`).waitFor()
+  }
+
+  /** A new Brand with one key, for this Provider. Returns the address of its page, where Generations are made. */
+  async function brandWithKey(
+    { app, browser, screen }: Page,
+    provider: 'Gemini' | 'OpenRouter',
+    key: string,
+  ) {
+    await createBrand({ app, screen }, uniqueName('Nile Coffee'))
+    const brandPath = new URL(await browser.url()).pathname
+
+    await addKey({ app, screen }, brandPath, provider, key)
 
     await app.open(brandPath)
     return brandPath
@@ -46,7 +56,7 @@ test.describe('Generations', { session: SIGNED_IN }, () => {
 
   test('a User makes an image', async ({ app, browser, screen, services }) => {
     const prompt = uniqueName('A red kettle on a blue table')
-    await brandWithGeminiKey({ app, browser, screen }, services.basar.geminiKey)
+    await brandWithKey({ app, browser, screen }, 'Gemini', services.basar.geminiKey)
 
     await makeImage(screen, prompt)
 
@@ -57,7 +67,7 @@ test.describe('Generations', { session: SIGNED_IN }, () => {
 
   test('an image is in History after it is made', async ({ app, browser, screen, services }) => {
     const prompt = uniqueName('A green door in a white wall')
-    const brandPath = await brandWithGeminiKey({ app, browser, screen }, services.basar.geminiKey)
+    const brandPath = await brandWithKey({ app, browser, screen }, 'Gemini', services.basar.geminiKey)
     await makeImage(screen, prompt)
 
     await app.open(`${brandPath}/history`)
@@ -67,9 +77,47 @@ test.describe('Generations', { session: SIGNED_IN }, () => {
     await expect.poll(() => loadedSize(browser, `a[aria-label="${label}"] img`)).toBe('1080 × 1080')
   })
 
+  test('a Brand with only an OpenRouter key makes an image', async ({ app, browser, screen, services }) => {
+    const prompt = uniqueName('A paper lantern over a quiet street')
+    const brandPath = await brandWithKey(
+      { app, browser, screen }, 'OpenRouter', services.basar.openrouterKey,
+    )
+    await screen.getByRole('radio', /Story\s*Instagram/).tap()
+
+    await makeImage(screen, prompt)
+
+    await expect.poll(() => loadedSize(browser, `img[alt="${prompt}"]`)).toBe('1080 × 1920')
+    const sent = (await services.basar.openrouterPrompts()).filter((text) => text.includes(prompt))
+    expect(sent).toHaveLength(1)
+
+    await app.open(`${brandPath}/history?provider=openrouter`)
+    await expect(screen.getByRole('link', `Image for Instagram Story: ${prompt}`)).toBeVisible()
+  })
+
+  test('a key OpenRouter refuses shows as Invalid with its reason', async ({ app, browser, screen }) => {
+    await createBrand({ app, screen }, uniqueName('Nile Coffee'))
+    const brandPath = new URL(await browser.url()).pathname
+
+    await addKey({ app, screen }, brandPath, 'OpenRouter', 'not-a-real-key')
+
+    await expect(screen.getByText('Invalid: User not found.')).toBeVisible()
+  })
+
+  test('a User out of OpenRouter credits reads where to add more', async ({ app, browser, screen, services }) => {
+    await brandWithKey(
+      { app, browser, screen }, 'OpenRouter', services.basar.openrouterKeyWithoutCredits,
+    )
+
+    await screen.getByPlaceholder('Describe the image…').fill(uniqueName('A lighthouse at noon'))
+    await screen.getByRole('button', 'Generate').tap()
+
+    await expect(screen.getByText(/OpenRouter account is out of credits/)).toBeVisible()
+    await expect(screen.getByRole('link', 'Add credits')).toBeVisible()
+  })
+
   test('a User makes a video', async ({ app, browser, screen, services }) => {
     const prompt = uniqueName('Steam rises from a coffee cup')
-    await brandWithGeminiKey({ app, browser, screen }, services.basar.geminiKey)
+    await brandWithKey({ app, browser, screen }, 'Gemini', services.basar.geminiKey)
 
     await makeVideo(screen, prompt)
 
@@ -80,7 +128,7 @@ test.describe('Generations', { session: SIGNED_IN }, () => {
 
   test('a video is in History after it is made', async ({ app, browser, screen, services }) => {
     const prompt = uniqueName('A boat crosses the river')
-    const brandPath = await brandWithGeminiKey({ app, browser, screen }, services.basar.geminiKey)
+    const brandPath = await brandWithKey({ app, browser, screen }, 'Gemini', services.basar.geminiKey)
     await makeVideo(screen, prompt)
 
     await app.open(`${brandPath}/history`)

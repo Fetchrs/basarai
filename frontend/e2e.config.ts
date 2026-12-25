@@ -12,7 +12,7 @@ const password = process.env.BASAR_TEST_PASSWORD;
 // e2e rejects blank credentials at startup, which would also stop its MCP server.
 export const credentials = username && password ? { tester: { username, password } } : undefined;
 
-// The tests, on a Basar of their own: an empty local database and a fake Google.
+// The tests, on a Basar of their own: an empty local database and fake Providers.
 export default defineConfig({
   services: { basar: localBasar },
   targets: [

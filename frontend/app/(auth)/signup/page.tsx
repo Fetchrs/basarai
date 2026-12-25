@@ -97,7 +97,7 @@ export default function SignUpPage() {
       subcopy="One warm interview, your own keys, and every asset sized for the platform."
       features={[
         { icon: Palette, label: 'One warm interview, then you’re set' },
-        { icon: KeyRound, label: 'Bring your own OpenAI or Gemini key' },
+        { icon: KeyRound, label: 'Bring your own OpenAI, Gemini or OpenRouter key' },
         { icon: ImagePlus, label: 'Every preset, sized correctly' },
       ]}
     >
