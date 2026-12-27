@@ -31,7 +31,12 @@ export function BrandCard({ brand }: BrandCardProps) {
           {current && <Badge>Current</Badge>}
         </div>
         <p className="mt-0.5 text-[12px] text-muted-foreground">
-          Created {new Date(brand.created_at).toLocaleDateString()}
+          Created{' '}
+          {new Date(brand.created_at).toLocaleDateString('en-GB', {
+            day: 'numeric',
+            month: 'short',
+            year: 'numeric',
+          })}
         </p>
       </div>
       <KitStatusBadge status={brand.kit_status} />
