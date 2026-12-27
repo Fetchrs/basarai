@@ -22,7 +22,7 @@ export function BrandCard({ brand }: BrandCardProps) {
   return (
     <Link
       href={`/${brand.id}`}
-      className="flex items-center gap-4 rounded-lg border bg-card p-[18px] no-underline shadow-xs transition-shadow duration-fast hover:shadow-md"
+      className="pointer-events-none flex items-center gap-4 rounded-lg border bg-card p-[18px] no-underline shadow-xs transition-shadow duration-fast hover:shadow-md"
     >
       <BrandDot color={accent} logoUrl={brand.logo_url} name={brand.name} size={48} />
       <div className="min-w-0 flex-1">
@@ -31,7 +31,12 @@ export function BrandCard({ brand }: BrandCardProps) {
           {current && <Badge>Current</Badge>}
         </div>
         <p className="mt-0.5 text-[12px] text-muted-foreground">
-          Created {new Date(brand.created_at).toLocaleDateString()}
+          Created{' '}
+          {new Date(brand.created_at).toLocaleDateString('en-GB', {
+            day: 'numeric',
+            month: 'short',
+            year: 'numeric',
+          })}
         </p>
       </div>
       <KitStatusBadge status={brand.kit_status} />
