@@ -22,7 +22,7 @@ export function BrandCard({ brand }: BrandCardProps) {
   return (
     <Link
       href={`/${brand.id}`}
-      className="pointer-events-none flex items-center gap-4 rounded-lg border bg-card p-[18px] no-underline shadow-xs transition-shadow duration-fast hover:shadow-md"
+      className="flex items-center gap-4 rounded-lg border bg-card p-[18px] no-underline shadow-xs transition-shadow duration-fast hover:shadow-md"
     >
       <BrandDot color={accent} logoUrl={brand.logo_url} name={brand.name} size={48} />
       <div className="min-w-0 flex-1">
