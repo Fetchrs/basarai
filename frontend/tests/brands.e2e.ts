@@ -14,4 +14,24 @@ test.describe('Brands', { session: SIGNED_IN }, () => {
 
     await expect(generatePageOf(screen, picked)).toBeVisible()
   })
+
+  test('the logo on a Brand card is smaller on a phone', async ({ app, browser, screen }) => {
+    const name = uniqueName('Nile Coffee')
+    await createBrand({ app, screen }, name)
+    await app.open('/brands')
+    await screen.getByRole('heading', name).waitFor()
+    // No matcher reads a size, so measure the logo on this Brand's card.
+    const logoSize = () =>
+      browser.evaluate((brandName) => {
+        const heading = Array.from(document.querySelectorAll('a h3')).find((h) => h.textContent === brandName)
+        const box = heading?.closest('a')?.querySelector('[title]')?.getBoundingClientRect()
+        return box ? [box.width, box.height] : null
+      }, name)
+
+    await browser.setViewport({ width: 1280, height: 800 })
+    await expect.poll(logoSize).toEqual([72, 72])
+
+    await browser.setViewport({ width: 390, height: 844 })
+    await expect.poll(logoSize).toEqual([48, 48])
+  })
 })
