@@ -44,3 +44,11 @@ It needs Docker running, the `supabase` CLI, `uv` and `ffmpeg`. Do not run it tw
 GitHub Actions runs them on every pull request (`.github/workflows/e2e.yml`), with the repository secrets `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `BASAR_TEST_EMAIL` and `BASAR_TEST_PASSWORD`. GitHub gives no secrets to a pull request from a fork, so the job is skipped there: run the tests yourself before you merge one.
 
 There are two configs. `frontend/e2e.config.ts` runs the tests. `frontend/e2e.live.config.ts` is for the live browser on the real app, and has no tests, because they would bill a real Brand.
+
+## Reviewing a PR
+
+**A PR is not done until the `debate-review` check passes on its last commit.** `master` requires it, and `REVIEW.md` decides what stops the merge.
+
+1. When you open a PR, run the `debate-review` skill on its URL with `--status`. The status belongs to one commit, so run it again after every push.
+2. Fix every blocking finding, push the fixes together, and go back to step 1 until the check passes. If you think a finding is wrong, show the user your evidence and let them decide.
+3. Once it passes, open a ticket for each non-blocking note from any of the reviews that is still true and has no ticket yet. `REVIEW.md` says what the ticket needs.
