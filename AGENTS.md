@@ -52,3 +52,18 @@ There are two configs. `frontend/e2e.config.ts` runs the tests. `frontend/e2e.li
 1. When you open a PR, run the `debate-review` skill on its URL with `--status`. The status belongs to one commit, so run it again after every push.
 2. Fix every blocking finding, push the fixes together, and go back to step 1 until the check passes. If you think a finding is wrong, show the user your evidence and let them decide.
 3. Once it passes, open a ticket for each non-blocking note from any of the reviews that is still true and has no ticket yet. `REVIEW.md` says what the ticket needs.
+
+## Merging a PR
+
+**You merge the PR yourself, then clean up.** When it is done (see "Reviewing a PR") and `e2e` passes on its last commit too, merge it without asking:
+
+1. Run `gh pr merge <number> --merge --match-head-commit <sha>`, where `<sha>` is the commit the checks passed on.
+2. Pull `master`, then remove the PR's worktree if it had one, and delete its branch locally and on GitHub. First check each for work that isn't in `master`, committed or not: keep whatever holds some, and tell the user. If the PR came from someone else's fork, leave the branch in their fork alone.
+
+These PRs wait for the user. Get the checks passing, then give them the PR's link, say which line below it matches, and merge once they say yes:
+
+- **Migrations:** anything in `supabase/migrations/`.
+- **Access and keys:** sign-in, who can read or change what, RLS policies, and how Provider Keys are stored or used.
+- **Billing:** code that decides when a Generation is sent to a Provider, retried or limited.
+- **Agent rules and checks:** `AGENTS.md`, `REVIEW.md`, the skills in `.claude/skills/`, and `.github/workflows/`.
+- **Outside contributors:** any PR from someone else's fork.

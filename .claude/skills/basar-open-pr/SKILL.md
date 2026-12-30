@@ -1,6 +1,6 @@
 ---
 name: basar-open-pr
-description: Open a pull request on Github for BasarAI project
+description: Open a pull request on Github for BasarAI project, get it through review, and merge it
 disable-model-invocation: true
 ---
 
@@ -14,4 +14,6 @@ Open a pull request for the work in this checkout.
    - **What changed**: two or three lines for someone who has not seen this conversation.
    - **How it was checked**: the commands from step 2 and the last line each one printed.
    - **What it cannot do yet**: the gaps you know of, or "Nothing known".
-6. Print the PR's URL. Merging is the user's.
+6. Print the PR's URL.
+7. Get the PR done as "Reviewing a PR" in `AGENTS.md` says.
+8. Follow "Merging a PR" in `AGENTS.md`: merge it and clean up, or ask the user if it is one that waits for them.
