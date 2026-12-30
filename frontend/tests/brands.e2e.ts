@@ -60,7 +60,10 @@ test.describe('Brands', { session: SIGNED_IN }, () => {
         const cardBox = card.getBoundingClientRect()
         // Half a pixel of slack for rounding.
         const isInside = (box: DOMRect, outer: DOMRect) =>
-          box.left >= outer.left - 0.5 && box.right <= outer.right + 0.5
+          box.left >= outer.left - 0.5 &&
+          box.right <= outer.right + 0.5 &&
+          box.top >= outer.top - 0.5 &&
+          box.bottom <= outer.bottom + 0.5
         return {
           nameInsideItsColumn: isInside(text, column),
           nameInsideCard: isInside(text, cardBox),
