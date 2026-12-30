@@ -58,7 +58,7 @@ There are two configs. `frontend/e2e.config.ts` runs the tests. `frontend/e2e.li
 **You merge the PR yourself, then clean up.** When it is done (see "Reviewing a PR") and `e2e` passes on its last commit too, merge it without asking:
 
 1. Run `gh pr merge <number> --merge --match-head-commit <sha>`, where `<sha>` is the commit the checks passed on.
-2. Delete the PR's branch on GitHub and locally, remove its worktree if it had one, and pull `master`. If the checkout or worktree has uncommitted work, leave it and its local branch, and tell the user.
+2. Pull `master`, then remove the PR's worktree if it had one, and delete its branch locally and on GitHub. First check each for work that isn't in `master`, committed or not: keep whatever holds some, and tell the user. If the PR came from someone else's fork, leave the branch in their fork alone.
 
 These PRs wait for the user. Get the checks passing, then give them the PR's link, say which line below it matches, and merge once they say yes:
 
