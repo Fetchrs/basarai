@@ -31,21 +31,23 @@ export function BrandCard({ brand }: BrandCardProps) {
         size={72}
         className="max-sm:!h-12 max-sm:!w-12"
       />
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-[16px] font-semibold">{brand.name}</h3>
-          {current && <Badge>Current</Badge>}
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-2 sm:flex-row sm:items-center sm:gap-4">
+        <div className="w-full min-w-0 sm:w-auto sm:flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="min-w-0 break-words text-[16px] font-semibold">{brand.name}</h3>
+            {current && <Badge>Current</Badge>}
+          </div>
+          <p className="mt-0.5 text-[12px] text-muted-foreground">
+            Created{' '}
+            {new Date(brand.created_at).toLocaleDateString('en-GB', {
+              day: 'numeric',
+              month: 'short',
+              year: 'numeric',
+            })}
+          </p>
         </div>
-        <p className="mt-0.5 text-[12px] text-muted-foreground">
-          Created{' '}
-          {new Date(brand.created_at).toLocaleDateString('en-GB', {
-            day: 'numeric',
-            month: 'short',
-            year: 'numeric',
-          })}
-        </p>
+        <KitStatusBadge status={brand.kit_status} />
       </div>
-      <KitStatusBadge status={brand.kit_status} />
       {accent && (
         <span className="hidden font-mono text-[12px] text-muted-foreground sm:inline">
           {accent}
