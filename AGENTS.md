@@ -41,7 +41,7 @@ In the live browser, the test user works on real data: Brands are saved to the h
 
 It needs Docker running, the `supabase` CLI, `uv` and `ffmpeg`. Do not run it twice at the same time. When a test fails, read the logs in `frontend/.e2e/logs/`.
 
-GitHub Actions runs them on every pull request (`.github/workflows/e2e.yml`), with the repository secrets `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `BASAR_TEST_EMAIL` and `BASAR_TEST_PASSWORD`. GitHub gives no secrets to a pull request from a fork, so the job is skipped there: run the tests yourself before you merge one.
+GitHub Actions runs them on every pull request (`.github/workflows/e2e.yml`), with the repository secrets `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `BASAR_TEST_EMAIL` and `BASAR_TEST_PASSWORD`. GitHub gives no secrets to a pull request from a fork, so the job is skipped there: run the tests yourself before you merge one. When a pull request changes only Markdown (`.md`) files, the check passes without running them.
 
 There are two configs. `frontend/e2e.config.ts` runs the tests. `frontend/e2e.live.config.ts` is for the live browser on the real app, and has no tests, because they would bill a real Brand.
 
