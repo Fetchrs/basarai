@@ -1,0 +1,3 @@
+backend/.env
+frontend/.env.local
+frontend/.env.e2e.local
